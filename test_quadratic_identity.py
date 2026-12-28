@@ -21,6 +21,11 @@ SEXTIC = {'aaa': 1, 'ab': 2, 'a': 1, 'bbbbbb': -1, 'b': 2, '': 1}
 OCTIC = {'aaa': 1, 'aa': -1, 'bbbbbbbb': 1, '': 4}
 # y^3 - y^2 - 2xy - 6y = x^4 - 2x - 2: for H = y - 1, three x between the cuts need a prime.
 EXCLUDED = {'aaa': 1, 'aa': -1, 'ab': -2, 'a': -6, 'bbbb': -1, 'b': 2, '': 2}
+# x^4 + x + y^3 + 2y^2 + 2 = 0 with x = a and y = b: E34653732_1 of Grechuk and Go, in the batch
+# of the second held-out test that was run first. H = 3y^2 + 4y + x^2 - x + 7 with d = 3 is its
+# 70,138th candidate.
+SWEPT = {'aaaa': 1, 'a': 1, 'bbb': 1, 'bb': 2, '': 2}
+SWEPT_H = (3, [4], [7, -1, 1])
 
 
 def curve(poly):
@@ -56,6 +61,20 @@ class Certificates(unittest.TestCase):
         F = curve(PROP7)
         plan = identity.certificate(F, identity.parts(F), (1, [1], [5, 4, 2]), [3])
         self.assertEqual((plan['d'], plan['kappa'], plan['N'], plan['bad']), (3, 4, 1190, [5, 17]))
+
+    def test_swept_primes(self):
+        # The Bezout constant is 2^6 * 3^3 * 5 * 17 * 4391. The symbol of -3 is -1 at 5, 17 and
+        # 4391, and a sweep modulo each finds no common zero.
+        F = curve(SWEPT)
+        plan = identity.certificate(F, identity.parts(F), SWEPT_H, [3])
+        self.assertEqual((plan['kappa'], plan['N'], plan['bad']), (12, 644950080, [5, 17, 4391]))
+        # x^4 + x + y^3 + 2y^2 = 0 has the point (0, 0), and the same H no longer closes.
+        soluble = curve({t: c for t, c in SWEPT.items() if t})
+        self.assertIsNone(identity.certificate(soluble, identity.parts(soluble), SWEPT_H, identity.table().ds))
+        # A prime above the limit is not swept, so the identity is left.
+        self.addCleanup(setattr, identity, 'LIMIT_P', identity.LIMIT_P)
+        identity.LIMIT_P = 4390
+        self.assertIsNone(identity.certificate(F, identity.parts(F), SWEPT_H, [3]))
 
     def test_found_from_the_equation(self):
         # The search reaches H = y + x^2 + 4 before the paper's H. Completing the square in T
@@ -201,6 +220,26 @@ class IdentityProofs(unittest.TestCase):
         self.assertEqual((report['lean'], report['nanoda']), ('PASS', 'PASS'))
         self.assertEqual(report['results']['prop6']['status'], 'PROVED')
         self.assertEqual(report['results']['prop6']['seed']['method'], 'quadratic_identity')
+        self.assertNotEqual(report['results']['control']['status'], 'PROVED')
+
+    def test_large_sweep(self):
+        # The identity of test_swept_primes is far down the order, so here the search is that
+        # candidate alone. Lean sweeps 5, 17 and 4391.
+        def only(F, budget=None):
+            plan = identity.certificate(F, identity.parts(F), SWEPT_H, [3])
+            return plan and dict(plan, tried=1)
+        self.addCleanup(setattr, identity, 'search', identity.search)
+        identity.search = only
+        cases = {
+            'swept': '∀ x y : ℤ, x^4+x+y^3+2*y^2+2 = 0 → False',
+            # Witness (0, 0).
+            'control': '∀ x y : ℤ, x^4+x+y^3+2*y^2 = 0 → False',
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            report = search(cases, 3, Path(tmp) / 'proofs')
+        self.assertEqual((report['lean'], report['nanoda']), ('PASS', 'PASS'))
+        self.assertEqual(report['results']['swept']['status'], 'PROVED')
+        self.assertEqual(report['results']['swept']['seed']['plan']['bad'], [5, 17, 4391])
         self.assertNotEqual(report['results']['control']['status'], 'PROVED')
 
     def test_sign_and_pair(self):

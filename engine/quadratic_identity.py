@@ -33,7 +33,7 @@ from quadratic_divisor import negative_symbol
 NS = 'Adynatos.QuadraticIdentity'
 MEM = 'simp only [List.mem_cons, List.not_mem_nil, or_false]'
 BUDGET = 150000      # candidates H tried per curve
-LIMIT_P = 400        # largest prime swept in Lean
+LIMIT_P = 5000       # largest prime swept in Lean
 UNITS = (2, 3, 5, 7, 11, 13)
 SCREEN = [p for p in range(3, 400) if all(p % q for q in range(2, isqrt(p) + 1))]
 

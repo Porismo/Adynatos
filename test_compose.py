@@ -134,7 +134,8 @@ class Reductions(unittest.TestCase):
             self.assertTrue(all(b % fits[0] == 0 for b in fits))
 
     def test_mirror_chain(self):
-        # Direct search has no identity for this writing. After y -> -y it is the seventh candidate.
+        # Within 300 candidates the direct search has no identity for this writing. After y -> -y it
+        # is the seventh candidate.
         self.assertIsNone(identity.search(identity.curve(MIRRORED)[3], budget=300))
         seed = compose.discover(record(MIRRORED), registry.TYPED)
         plan = seed['plan']
