@@ -8,7 +8,8 @@ H, T, U and V. A Bezout identity E*U + G*V = N leaves finitely many p, and a swe
 each one finds no common zero.
 
 The search enumerates H = q*y + R(x) and positive semidefinite H = q*y^2 + B(x)*y + C(x)
-by height. For each H it computes the norm r(x) of H on the curve, keeps the squarefree
+by height, the linear ones alone after the first 150,000 candidates and up to height 32.
+For each H it computes the norm r(x) of H on the curve, keeps the squarefree
 d built from the primes up to 13 for which no simple root of r modulo a small prime is
 inert, reads the residue classes of H at the primes of 2d, and only then solves
 kappa*r = U^2 + d*V^2 exactly.
@@ -32,8 +33,10 @@ from quadratic_divisor import negative_symbol
 
 NS = 'Adynatos.QuadraticIdentity'
 MEM = 'simp only [List.mem_cons, List.not_mem_nil, or_false]'
-BUDGET = 150000      # candidates H tried per curve
-LIMIT_P = 400        # largest prime swept in Lean
+BUDGET = 441992      # candidates H tried per curve
+BOTH = 150000        # the first of them, by height, are linear and quadratic
+REACH = 32           # the rest are the linear H that follow, up to this height
+LIMIT_P = 5000       # largest prime swept in Lean
 UNITS = (2, 3, 5, 7, 11, 13)
 SCREEN = [p for p in range(3, 400) if all(p % q for q in range(2, isqrt(p) + 1))]
 
@@ -190,7 +193,8 @@ def reduce_y(num, F):
 
 # The curve.
 def curve(poly):
-    """(x, y, sigma, F) with F = sigma*poly = y^3 + a(x)*y^2 + b(x)*y + c(x), deg c = 4."""
+    """(x, y, sigma, F) with F = sigma*poly = y^3 + a(x)*y^2 + b(x)*y + c(x), where c has
+    degree n >= 4 and no term has a higher degree in x."""
     vs = sorted({v for t in poly for v in t})
     if len(vs) != 2:
         return None
@@ -204,7 +208,8 @@ def curve(poly):
         top = [(k, c) for k, c in F.items() if k[1] >= 3]
         if len(top) != 1 or top[0][0] != (0, 3) or abs(top[0][1]) != 1:
             continue
-        if max(i for i, _ in F) > 4 or (4, 0) not in F:
+        n = max(i for i, _ in F)
+        if n < 4 or (n, 0) not in F:
             continue
         sigma = top[0][1]
         return xv, yv, sigma, {k: sigma * c for k, c in F.items()}
@@ -857,6 +862,10 @@ def allowed(r, tab):
     n = len(r) - 1
     if n < 2 or n % 2:
         return 0
+    if n >= len(_POWERS[0]):
+        # The norms on a quartic have degree at most 12. A longer one needs more powers.
+        for x, row in enumerate(_POWERS):
+            row.extend(x ** k for k in range(len(row), n + 1))
     g = 0
     for c in r:
         g = gcd(g, c)
@@ -883,46 +892,77 @@ def _signed(n):
     return (n, -n) if n else (0,)
 
 
+def _linear(h):
+    """The primitive H = alpha*y + beta(x) of height h."""
+    for alpha in range(1, h + 1):
+        rest = h - alpha
+        for b2 in range(-rest, rest + 1):
+            r2 = rest - abs(b2)
+            for b1 in range(-r2, r2 + 1):
+                for b0 in _signed(r2 - abs(b1)):
+                    if gcd(gcd(gcd(alpha, b0), b1), b2) == 1:
+                        yield alpha, trim([b0, b1, b2])
+
+
+def _quadratic(h):
+    """The primitive semidefinite H = q*y^2 + B(x)*y + C(x) of height h."""
+    for q in range(1, h + 1):
+        for c2 in range(1, h - q + 1):
+            rest = h - q - c2
+            for b1 in range(-rest, rest + 1):
+                a2 = 4 * q * c2 - b1 * b1
+                if a2 <= 0:
+                    continue
+                r1 = rest - abs(b1)
+                for b0 in range(-r1, r1 + 1):
+                    r0 = r1 - abs(b0)
+                    for c1 in range(-r0, r0 + 1):
+                        a1 = 4 * q * c1 - 2 * b1 * b0
+                        for c0 in _signed(r0 - abs(c1)):
+                            a0 = 4 * q * c0 - b0 * b0
+                            if a0 < 0 or a1 * a1 > 4 * a2 * a0:
+                                continue
+                            if gcd(gcd(gcd(gcd(gcd(q, b0), b1), c2), c1), c0) == 1:
+                                yield q, trim([b0, b1]), trim([c0, c1, c2])
+
+
 def candidates(top=40):
     """Linear and semidefinite quadratic H, primitive, by height."""
     for h in range(1, top + 1):
-        for alpha in range(1, h + 1):
-            rest = h - alpha
-            for b2 in range(-rest, rest + 1):
-                r2 = rest - abs(b2)
-                for b1 in range(-r2, r2 + 1):
-                    for b0 in _signed(r2 - abs(b1)):
-                        if gcd(gcd(gcd(alpha, b0), b1), b2) == 1:
-                            yield alpha, trim([b0, b1, b2])
-        for q in range(1, h + 1):
-            for c2 in range(1, h - q + 1):
-                rest = h - q - c2
-                for b1 in range(-rest, rest + 1):
-                    a2 = 4 * q * c2 - b1 * b1
-                    if a2 <= 0:
-                        continue
-                    r1 = rest - abs(b1)
-                    for b0 in range(-r1, r1 + 1):
-                        r0 = r1 - abs(b0)
-                        for c1 in range(-r0, r0 + 1):
-                            a1 = 4 * q * c1 - 2 * b1 * b0
-                            for c0 in _signed(r0 - abs(c1)):
-                                a0 = 4 * q * c0 - b0 * b0
-                                if a0 < 0 or a1 * a1 > 4 * a2 * a0:
-                                    continue
-                                if gcd(gcd(gcd(gcd(gcd(q, b0), b1), c2), c1), c0) == 1:
-                                    yield q, trim([b0, b1]), trim([c0, c1, c2])
+        yield from _linear(h)
+        yield from _quadratic(h)
+
+
+def lineup(top=40):
+    """The candidates in the order the search tries them: the first BOTH as `candidates`
+    gives them, then the linear H alone among those that follow, up to height REACH.
+
+    The quadratic H of a height outnumber the linear ones several times over, so the linear
+    H reach much further for the same work."""
+    count = 0
+    for h in range(1, top + 1):
+        for cand in _linear(h):
+            if count >= BOTH and h > REACH:
+                return
+            yield cand
+            count += 1
+        for cand in _quadratic(h):
+            if count >= BOTH:
+                break
+            yield cand
+            count += 1
 
 
 def search(F, budget=None):
     """The first single identity within the budget, or else the first pair of identities
-    whose residue classes modulo one prime power together cover every solution."""
+    whose residue classes modulo one prime power together cover every solution. Past the
+    first BOTH candidates the search goes on only while it has no pair."""
     budget = BUDGET if budget is None else budget
     abc = parts(F)
     tab = table()
     seen, pair = {}, None
-    for tried, cand in enumerate(candidates()):
-        if tried >= budget:
+    for tried, cand in enumerate(lineup()):
+        if tried >= budget or (pair and tried >= BOTH):
             break
         mask = allowed(norm(abc, cand), tab)
         if not mask:
