@@ -398,7 +398,19 @@ def _power(p, n):
 _SOLUTIONS = {}
 
 
+class Given(dict):
+    """A curve with the residue classes that its solutions of interest lie in.
+
+    `classes(m)` lists the pairs (x, y) modulo m to read in place of every solution of the
+    curve modulo m. A reduction states it: the image of a scaling holds the solutions of
+    the equation it came from on a sublattice, and the image can have classes that none of
+    them reaches."""
+    classes = None
+
+
 def solutions(F, m):
+    if isinstance(F, Given):
+        return F.classes(m)
     key = (frozenset(F.items()), m)
     if key not in _SOLUTIONS:
         _SOLUTIONS[key] = [(x, y) for x in range(m) for y in range(m) if value(F, x, y, m) == 0]
@@ -953,6 +965,59 @@ def _pair(F, a, b, tried):
                 second=branch(b, sides[1], keeps[1]))
 
 
+def pulled(poly, image, substitution, multiplier, budget=None):
+    """The plan for `poly` from an identity on its image under y -> s*y, or None.
+
+    `image` is the curve that a chain of reductions made of poly, with
+    image(x, s*y) = multiplier * poly(x, y). Every solution of poly gives the solution
+    (x, s*y) of the image, so the search reads only those classes modulo m. The plan is
+    then written in the unknowns of poly: H, T and the multipliers are composed with
+    y -> s*y, and Lean checks the residues, the identity and the sweeps on poly itself.
+    The image is never stated, so it may have integer solutions off the sublattice."""
+    found = curve(image)
+    if not found:
+        return None
+    xv, yv, sigma, F = found
+    if substitution.get(xv) != {xv: 1} or set(substitution.get(yv, {})) != {yv}:
+        return None
+    s = substitution[yv][yv]
+    if abs(s) == 1:
+        return None
+    P = {}
+    for t, c in poly.items():
+        key = (t.count(xv), t.count(yv))
+        P[key] = P.get(key, 0) + c
+    if any(len(t) != t.count(xv) + t.count(yv) for t in poly):
+        return None
+    kept = {}
+
+    def classes(m):
+        if m not in kept:
+            kept[m] = sorted({(x, s * y % m) for x in range(m) for y in range(m)
+                              if value(P, x, y, m) == 0})
+        return kept[m]
+
+    given = Given(F)
+    given.classes = classes
+    plan = search(given, budget)
+    return plan and pull(export(xv, yv, sigma, plan), yv, s, multiplier)
+
+
+def pull(plan, yv, s, multiplier):
+    """An exported plan in the unknowns before y -> s*y, where the equation of the plan at
+    (x, s*y) is multiplier times the equation before."""
+    if plan.get('cover'):
+        return dict(plan, first=pull(plan['first'], yv, s, multiplier),
+                    second=pull(plan['second'], yv, s, multiplier))
+
+    def back(p, c=1):
+        return {t: c * coef * s ** t.count(yv) for t, coef in p.items()}
+    sign = plan['sign'] and dict(plan['sign'], **{key: back(plan['sign'][key], multiplier if key == 'K' else 1)
+                                                  for key in ('K', 'Fy', 'W') if key in plan['sign']})
+    return dict(plan, H=back(plan['H']), T=back(plan['T']), k=back(plan['k'], multiplier), sign=sign,
+                along=s)
+
+
 def _ints(p):
     return [_ints(c) if isinstance(c, list) else int(c) for c in p]
 
@@ -1089,13 +1154,15 @@ def _series(cs, t='u'):
 def _sign(plan, H, T, xv, yv, text, fP):
     s = plan['sign']
     positive = f'({NS}.norm_pos (by norm_num) (by norm_num) bez)'
+    # A plan pulled back along y -> c*y completes its squares in c*y.
+    wide = yv if plan.get('along', 1) == 1 else f'(({plan["along"]})*{yv})'
     if s['kind'] == 'quadratic':
-        hints = [f'sq_nonneg (2*{s["q"]}*{yv} + ({text(s["B"])}))']
+        hints = [f'sq_nonneg (2*{s["q"]}*{wide} + ({text(s["B"])}))']
         if len(s['D']) == 3:
             hints.append(f'sq_nonneg (2*{s["D"][2]}*{xv} + ({s["D"][1]}))')
         return [f'have nonneg : 0 ≤ {H} := by nlinarith [{", ".join(hints)}]',
                 f'have pos : 0 < {H} := {NS}.left_pos iden {positive} nonneg']
-    square = f'sq_nonneg (2*{s["alpha"] ** 2}*{yv} + ({text(s["t1"])}))'
+    square = f'sq_nonneg (2*{s["alpha"] ** 2}*{wide} + ({text(s["t1"])}))'
     if s['kind'] == 'fibres':
         # G >= 0 beyond each cut, by its nonnegative coefficients in the distance u from
         # the cut; no integer point lies over the x between the cuts.
@@ -1114,7 +1181,7 @@ def _sign(plan, H, T, xv, yv, text, fP):
             out.append(f'  · exact ({NS}.off_fibre {p} {fP} ({x0}) {xv} {yv} (by decide) (by decide +kernel) h eq).elim')
         return out + [f'have pos : 0 < {H} := {NS}.right_pos iden {positive} hT']
     if s['kind'] == 'disc':
-        return _disc_sign(s, T, xv, yv, text, fP, square) + [
+        return _disc_sign(s, T, xv, yv, text, fP, square, wide) + [
             f'have pos : 0 < {H} := {NS}.right_pos iden {positive} hT']
     out, hints = [], [square]
     G = s['G']
@@ -1130,7 +1197,7 @@ def _sign(plan, H, T, xv, yv, text, fP):
                   f'have pos : 0 < {H} := {NS}.right_pos iden {positive} hT']
 
 
-def _disc_sign(s, T, xv, yv, text, fP, square):
+def _disc_sign(s, T, xv, yv, text, fP, square, wide):
     """0 <= T by the square where G >= 0, and by W >= 0 where -D > 0: -D is positive beyond
     each cut by its coefficients in the distance u from the cut, and each x between the cuts
     has G >= 0, -D > 0 or no integer point over it."""
@@ -1153,7 +1220,7 @@ def _disc_sign(s, T, xv, yv, text, fP, square):
                   f'have hT : 0 ≤ {T} := by',
                   '  rcases region with hG | hD',
                   f'  · linarith only [{square}, hG]',
-                  f'  · linarith only [sq_nonneg ({s["alpha"]}*{yv} + ({text(s["s"])})), {NS}.disc_nonneg key hD]']
+                  f'  · linarith only [sq_nonneg ({s["alpha"]}*{wide} + ({text(s["s"])})), {NS}.disc_nonneg key hD]']
 
 
 def _cases(plan):

@@ -11,6 +11,12 @@ key. So a reduction is used exactly where it hands a method an equation of its t
 the method has not seen. Scaling y -> b*y makes a*y^n + ... monic, and is tried only on
 an equation that no typed method reads. The mirror y -> -y turns one search into another
 when the method is not symmetric in y.
+
+A reduction also has a conclusion of its own: every solution of P lands in the image of
+s. After a scaling that is a sublattice, so Q can have solutions, and residue classes,
+that no solution of P reaches. When no chain closes, the search runs once more and hands
+each scaled image to the methods that state `given`, with the substitution. Such a method
+reads only the classes that s reaches and returns a step for P itself.
 """
 import math
 
@@ -129,7 +135,24 @@ def close(poly, node, letters, typed, searched):
     return None
 
 
-def search(poly, letters, typed, depth=DEPTH):
+def restrict(poly, node, letters, typed, searched):
+    """The first typed method with a plan for the polynomial from a scaled image, read on
+    the classes that the substitution reaches."""
+    image, substitution, multiplier, steps = node
+    if not any(step['kind'] == 'scale' for step in steps):
+        return None
+    for method in typed:
+        reading = None if method.given is None else method.view(image)
+        if reading is None or method.key(reading) in searched[method.name]:
+            continue
+        searched[method.name].add(method.key(reading))
+        plan = method.given(poly, image, substitution, multiplier)
+        if plan:
+            return dict(method=method.name, plan=plan, steps=steps)
+    return None
+
+
+def search(poly, letters, typed, depth=DEPTH, close=close):
     """A chain of at most `depth` reductions that ends in the seed of a typed method.
 
     `letters` holds the letter of each binder, in order. The direct pass has already run
@@ -175,6 +198,23 @@ def discover(trees, typed, depth=DEPTH):
         if plan:
             return dict(method='compose', poly=poly, variables=''.join(letters),
                         args=list(binders), plan=plan)
+    return None
+
+
+def pulled(trees, typed, depth=DEPTH):
+    """The seed of a method for the first polynomial with a scaled image that the method
+    settles on the classes its solutions reach. The seed refutes the polynomial itself."""
+    for t in trees:
+        binders = {}
+        try:
+            poly = jump.read_tree(t, binders)
+        except ValueError:
+            continue
+        letters = list(binders.values())
+        found = search(poly, letters, typed, depth, restrict) if poly else None
+        if found:
+            return dict(method=found['method'], poly=poly, variables=''.join(letters),
+                        args=list(binders), plan=found['plan'], reduced=found['steps'])
     return None
 
 
