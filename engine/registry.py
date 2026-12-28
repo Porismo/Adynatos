@@ -9,6 +9,10 @@ A method whose search depends on one polynomial alone can say what it reads of i
 returns that reading, or None for a polynomial the method does not take, and `key` gives
 two readings the same name when the search treats them alike. The reductions in
 compose.py are aimed at these types.
+
+A reduction also knows something about the solutions of its image: they lie on the
+sublattice the substitution reaches. A method that states `given` takes the image with
+that substitution and returns a plan for the polynomial before the reduction.
 """
 from dataclasses import dataclass
 from typing import Callable, Optional
@@ -48,6 +52,7 @@ class Method:
     reads: str = ''                    # beyond the polynomials: 'trace', 'divides' or 'laws'
     view: Optional[Callable] = None    # polynomial -> what the search reads of it, or None
     key: Optional[Callable] = None     # reading -> a name shared by searches that are alike
+    given: Optional[Callable] = None   # (polynomial, image, substitution, multiplier) -> plan for the polynomial
 
     def find(self, record, traces=None, laws=None):
         """The seed of this method for one record, or None."""
@@ -92,7 +97,8 @@ METHODS = (
     Method('coupled', coupled),
     Method('paired_forms', paired_forms, 'laws'),
     Method('quadratic_identity', quadratic_identity,
-           view=quadratic_identity.curve, key=lambda found: quadratic_identity.search_key(found[3])),
+           view=quadratic_identity.curve, key=lambda found: quadratic_identity.search_key(found[3]),
+           given=quadratic_identity.pulled),
 )
 BY_NAME = {method.name: method for method in METHODS}
 TYPED = tuple(method for method in METHODS if method.view)

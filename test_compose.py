@@ -21,6 +21,10 @@ TOOLS = ('lean', 'leanexport', 'nanoda_bin')
 MIRRORED = {'aaaa': 1, 'ab': 1, 'bbb': 1, 'bb': -1, '': 1}
 # 2y^3 - y = x^4 - 4 with y = a and x = b: no curve of the paper, and not monic in y.
 DOUBLED = {'aaa': 2, 'a': -1, 'bbbb': -1, '': 4}
+# x^4 + x + 4y^3 + y + 1 = 0 with x = a and y = b: E178955900790_1 of Grechuk and Go, in the
+# batch of the held-out test that was run first. Y = 2y gives Y^3 + Y + 2x^4 + 2x + 2 = 0,
+# which no identity settles within the budget, on either side of the mirror in Y.
+QUADRUPLED = {'aaaa': 1, 'a': 1, 'bbb': 4, 'b': 1, '': 1}
 ORDER = ('jump', 'dilation', 'quotient', 'exhaustive', 'forced', 'square_tail', 'power_gap',
          'quadratic_divisor', 'norm_factor', 'power_cover', 'quadratic_gap', 'root_obstruction',
          'cubic', 'integrality', 'cube_descent', 'power_transport', 'split_norm', 'pure_order',
@@ -162,6 +166,104 @@ class Reductions(unittest.TestCase):
             searched.assert_not_called()
 
 
+class Given(unittest.TestCase):
+    """What a scaling says about the solutions of its image, handed to the method."""
+
+    def node(self):
+        scale = compose.scaling(QUADRUPLED, 'b')
+        flip = compose.mirror(scale['image'], 'b')
+        return flip['image'], {'a': {'a': 1}, 'b': {'b': -2}}, scale['multiplier']
+
+    def test_classes(self):
+        image, substitution, multiplier = self.node()
+        self.assertEqual(image, {'aaaa': 2, 'a': 2, 'bbb': -1, 'b': -1, '': 2})
+        self.assertEqual(jump.substitute(image, substitution), {t: multiplier * c for t, c in QUADRUPLED.items()})
+        F = identity.curve(image)[3]
+        # Every solution of the equation has Y even, and the image has more classes than that.
+        every = identity.solutions(F, 8)
+        given = identity.Given(F)
+        given.classes = lambda m: [(x, y) for x, y in identity.solutions(F, m) if m % 2 or y % 2 == 0]
+        self.assertLess(len(identity.solutions(given, 8)), len(every))
+        self.assertEqual(identity.solutions(F, 8), every)
+        # H = y + 2x^2 + 2x with d = 3: its classes fix the symbol only where Y is even.
+        H = identity.as_H((1, [0, 2, 2]))
+        self.assertIsNone(identity.residue_plan(F, H, 3))
+        self.assertIsNotNone(identity.residue_plan(given, H, 3))
+
+    def test_pulled(self):
+        image, substitution, multiplier = self.node()
+        self.assertIsNone(identity.search(identity.curve(image)[3], budget=300))
+        plan = identity.pulled(QUADRUPLED, image, substitution, multiplier, budget=300)
+        self.assertEqual((plan['tried'], plan['d'], plan['along'], plan['x'], plan['y']), (169, 3, -2, 'a', 'b'))
+        # The plan is in the unknowns of the equation: H = Y + 2x^2 + 2x at Y = -2y.
+        self.assertEqual(plan['H'], {'b': -2, 'aa': 2, 'a': 2})
+        prop, proof = identity.emit(QUADRUPLED, 'ab', plan)
+        self.assertEqual(prop, '∀ a b : ℤ, ((1)*a*a*a*a + (1)*a + (4)*b*b*b + (1)*b + (1) : ℤ) = 0 → False')
+        self.assertIn('((-2)*b)', proof)
+        # Without a scaling there is nothing to hand on, and x must stay as it is.
+        self.assertIsNone(identity.pulled(QUADRUPLED, image, {'a': {'a': 1}, 'b': {'b': -1}}, multiplier, budget=300))
+        self.assertIsNone(identity.pulled(QUADRUPLED, image, {'a': {'a': -1}, 'b': {'b': -2}}, multiplier, budget=300))
+
+    def test_pull(self):
+        plan = dict(H={'b': 1, 'aa': 2}, T={'bb': 1, 'ab': -3, '': 5}, k={'b': 2, '': 1}, sign=None, d=-2)
+        back = identity.pull(plan, 'b', -2, 2)
+        self.assertEqual((back['H'], back['T'], back['k'], back['along']),
+                         ({'b': -2, 'aa': 2}, {'bb': 4, 'ab': 6, '': 5}, {'b': -8, '': 2}, -2))
+        sign = dict(kind='disc', K={'b': 1}, Fy={'bb': 3, '': 1}, W={'bb': 3, 'b': 2}, s=[1, 2])
+        back = identity.pull(dict(plan, sign=sign), 'b', 3, 9)
+        self.assertEqual((back['sign']['K'], back['sign']['Fy'], back['sign']['W'], back['sign']['s']),
+                         ({'b': 27}, {'bb': 27, '': 1}, {'bb': 27, 'b': 6}, [1, 2]))
+        pair = identity.pull(dict(cover=True, first=plan, second=plan), 'b', -2, 2)
+        self.assertEqual(pair['first']['H'], pair['second']['H'])
+        self.assertEqual(pair['first']['along'], -2)
+
+    def test_second_pass(self):
+        with mock.patch.object(identity, 'BUDGET', 300):
+            self.assertIsNone(compose.discover(record(QUADRUPLED), registry.TYPED))
+            seed = compose.pulled(record(QUADRUPLED), registry.TYPED)
+            self.assertEqual((seed['method'], seed['poly'], seed['variables'], seed['args']),
+                             ('quadratic_identity', QUADRUPLED, 'ab', [0, 1]))
+            self.assertEqual([(s['kind'], s['variable']) for s in seed['reduced']], [('scale', 'b'), ('mirror', 'b')])
+            self.assertEqual(seed['plan']['tried'], 169)
+            # x = y = 1 solves the control, and its scaled images stay open.
+            self.assertIsNone(compose.pulled(record(dict(QUADRUPLED, **{'': -7})), registry.TYPED))
+
+    def test_fewer_classes_need_fewer_identities(self):
+        # y^3 + xy = x^4 + x + 4 (Grechuk and Go, Table 1) takes two identities, the first with
+        # H = y - 1. It is the image of 8y^3 + 2xy = x^4 + x + 4 under Y = 2y, and on the classes
+        # with Y even that first identity is enough.
+        image = {'aaa': 1, 'ab': 1, 'bbbb': -1, 'b': -1, '': -4}
+        poly = {t: c * 2 ** t.count('a') for t, c in image.items()}
+        scale = compose.scaling(poly, 'a')
+        self.assertEqual((scale['image'], scale['multiplier']), (image, 1))
+        self.assertIsNone(identity.search(identity.curve(image)[3], budget=100))
+        plan = identity.pulled(poly, image, {'a': {'a': 2}, 'b': {'b': 1}}, 1, budget=100)
+        self.assertEqual((plan.get('cover'), plan['tried'], plan['d'], plan['along'], plan['H']),
+                         (None, 5, 3, 2, {'a': 2, '': -1}))
+
+    def test_only_scaled_images_are_handed_on(self):
+        asked = []
+
+        def given(poly, image, substitution, multiplier):
+            asked.append((image, substitution, multiplier))
+            return None
+        stub = registry.Method('stub', None, view=lambda poly: poly, key=lambda poly: compose.shape(poly), given=given)
+        silent = registry.Method('silent', None, view=lambda poly: poly, key=lambda poly: compose.shape(poly))
+        # A monic curve has mirrors only, so no method is asked.
+        self.assertIsNone(compose.pulled(record(MIRRORED), (stub, silent)))
+        self.assertEqual(asked, [])
+        # Nothing reads this conic, so it is scaled: each image with a scaling is handed on once.
+        conic = {'aa': 2, 'bb': -1, '': -3}
+        unread = registry.Method('stub', None, view=lambda poly: None if poly == conic else poly,
+                                 key=lambda poly: compose.shape(poly), given=given)
+        self.assertIsNone(compose.pulled(record(conic), (unread,)))
+        self.assertTrue(asked)
+        for image, substitution, multiplier in asked:
+            self.assertEqual(jump.substitute(image, substitution), {t: multiplier * c for t, c in conic.items()})
+            self.assertEqual(abs(substitution['a']['a']), 2)
+        self.assertEqual(len({compose.shape(image) for image, _, _ in asked}), len(asked))
+
+
 @unittest.skipUnless(all(shutil.which(x, path=ENV['PATH']) for x in TOOLS),
                      'requires Lean, leanexport and Nanoda')
 class LiveComposition(unittest.TestCase):
@@ -172,19 +274,60 @@ class LiveComposition(unittest.TestCase):
             # x = y = 1 solves each control.
             'mirrored_control': '∀ x y : ℤ, x^4+x*y+y^3-y^2+1 = 3 → False',
             'doubled_control': '∀ x y : ℤ, 2*y^3-y = x^4 → False',
+            # The scaled image alone has no identity: the step comes from the second pass.
+            'quadrupled': '∀ x y : ℤ, x^4+x+4*y^3+y+1 = 0 → False',
+            'quadrupled_control': '∀ x y : ℤ, x^4+x+4*y^3+y+1 = 8 → False',
         }
         with tempfile.TemporaryDirectory() as tmp, mock.patch.object(identity, 'BUDGET', 3000):
             report = search(cases, 3, Path(tmp)/'proofs')
         self.assertEqual((report['lean'], report['nanoda']), ('PASS', 'PASS'))
         rows = report['results']
         self.assertEqual({k: r['status'] for k, r in rows.items()},
-                         dict(mirrored='PROVED', doubled='PROVED',
-                              mirrored_control='UNKNOWN', doubled_control='UNKNOWN'))
+                         dict(mirrored='PROVED', doubled='PROVED', quadrupled='PROVED',
+                              mirrored_control='UNKNOWN', doubled_control='UNKNOWN',
+                              quadrupled_control='UNKNOWN'))
+        seed = rows['quadrupled']['seed']
+        self.assertEqual((seed['method'], [s['kind'] for s in seed['reduced']], seed['plan']['along']),
+                         ('quadratic_identity', ['scale', 'mirror'], -2))
+        self.assertIn(seed['name'], rows['quadrupled']['used'])
         for key, kind in (('mirrored', 'mirror'), ('doubled', 'scale')):
             seed = rows[key]['seed']
             self.assertEqual((seed['method'], [s['kind'] for s in seed['plan']['steps']]), ('compose', [kind]))
             self.assertIn(seed['name'], rows[key]['used'])
             self.assertIn(seed['plan']['seed']['name'], {'AdynatosStep0', 'AdynatosStep1', 'AdynatosStep2'})
+
+    def test_second_pass_alone(self):
+        # Curves of test_quadratic_identity.py with 3y or 2y in place of y. The first pass proves
+        # each through its image, so it is off here: a plan of every kind must survive being
+        # written in the unknowns of the equation.
+        cases = {
+            # A pair of identities, the first with its sign from the discriminant.
+            'tripled_pair': '∀ x y : ℤ, 27*y^3+3*x*y = x^4+x+4 → False',
+            # Three x between the cuts need a prime.
+            'tripled_excluded': '∀ x y : ℤ, 27*y^3-9*y^2-6*x*y-18*y = x^4-2*x-2 → False',
+            # One identity on the classes with Y even, where the image needs the pair.
+            'doubled_pair': '∀ x y : ℤ, 8*y^3+2*x*y = x^4+x+4 → False',
+            # Witness (0, 0).
+            'tripled_control': '∀ x y : ℤ, 27*y^3+3*x*y = x^4+x → False',
+        }
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(identity, 'BUDGET', 3000), \
+                mock.patch.object(compose, 'discover', return_value=None):
+            report = search(cases, 3, Path(tmp)/'proofs')
+        self.assertEqual((report['lean'], report['nanoda']), ('PASS', 'PASS'))
+        rows = report['results']
+        self.assertEqual({k: r['status'] for k, r in rows.items()},
+                         dict(tripled_pair='PROVED', tripled_excluded='PROVED', doubled_pair='PROVED',
+                              tripled_control='UNKNOWN'))
+        for key in ('tripled_pair', 'tripled_excluded', 'doubled_pair'):
+            seed = rows[key]['seed']
+            self.assertEqual((seed['method'], [s['kind'] for s in seed['reduced']]), ('quadratic_identity', ['scale']))
+            self.assertIn(seed['name'], rows[key]['used'])
+        pair = rows['tripled_pair']['seed']['plan']
+        self.assertTrue(pair['cover'])
+        self.assertEqual((pair['first']['sign']['kind'], pair['first']['along'], pair['second']['along']), ('disc', 3, 3))
+        self.assertEqual(len(rows['tripled_excluded']['seed']['plan']['sign']['cases']), 3)
+        single = rows['doubled_pair']['seed']['plan']
+        self.assertEqual((single.get('cover'), single['sign']['kind'], single['along'], single['tried']), (None, 'disc', 2, 5))
 
 
 if __name__ == '__main__':

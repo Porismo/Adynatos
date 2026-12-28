@@ -87,6 +87,12 @@ def propose(cases, src, compile_one, imports):
             if seed:
                 inner = seed['plan']['seed']
                 steps = [(inner, registry.BY_NAME[inner['method']].module), (seed, compose)]
+            else:
+                # No chain closes: hand each scaled image to a method with what the scaling
+                # says about its solutions.
+                seed = compose.pulled(rec['polynomials'], registry.TYPED)
+                if seed:
+                    steps = [(seed, registry.BY_NAME[seed['method']].module)]
         for step, module in steps:
             prop, proof = module.emit(step['poly'], step['variables'], step['plan'])
             if prop not in definitions:
