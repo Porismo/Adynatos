@@ -1,4 +1,5 @@
 """Quadratic identities H*T = U^2 + d*V^2 on cubic curves in y, found from the equation alone."""
+from itertools import islice
 from pathlib import Path
 import shutil
 import tempfile
@@ -176,6 +177,40 @@ class Certificates(unittest.TestCase):
         # y^3 + xy = x^4 + x has the point (0, 0): no pair closes.
         self.assertIsNone(identity.search(curve({'aaa': 1, 'ab': 1, 'bbbb': -1, 'b': -1}), budget=3000))
 
+    def test_lineup(self):
+        # Linear and quadratic H by height for the first 150,000 candidates, then the linear H
+        # alone up to height 32. Those of height 18 all come before, so the rest start at 19.
+        lineup = list(identity.lineup())
+        self.assertEqual((len(lineup), len(set(map(str, lineup)))), (identity.BUDGET, identity.BUDGET))
+        self.assertEqual(lineup[:identity.BOTH], list(islice(identity.candidates(), identity.BOTH)))
+        rest = lineup[identity.BOTH:]
+        self.assertTrue(all(len(cand) == 2 for cand in rest))
+        heights = [cand[0] + sum(map(abs, cand[1])) for cand in rest]
+        self.assertEqual((heights[0], heights[-1], heights == sorted(heights)), (19, 32, True))
+
+    def test_linear_continuation(self):
+        self.addCleanup(setattr, identity, 'BOTH', identity.BOTH)
+        self.addCleanup(setattr, identity, 'REACH', identity.REACH)
+        self.addCleanup(setattr, identity, 'lineup', identity.lineup)
+        # With the first stretch cut to 100 candidates and the rest to height 12, the linear
+        # H = y + x^2 + 4 of Proposition 6 is the 297th candidate and no longer the 359th.
+        identity.BOTH, identity.REACH = 100, 12
+        self.assertEqual(len(list(identity.lineup())), 6468)
+        plan = identity.search(curve(PROP6))
+        self.assertEqual((plan['H'], plan['tried']), ({(0, 1): 1, (2, 0): 1, (0, 0): 4}, 297))
+        self.assertIsNone(identity.search(curve(PROP6), budget=296))
+        # Both identities of the pair for y^3 + xy = x^4 + x + 4 are linear. Past the first
+        # stretch the search returns a pair as soon as it is complete.
+        plan = identity.search(curve(R2C3))
+        self.assertEqual((plan['cover'], plan['tried']), (True, 1681))
+        # With the point (0, 0) nothing closes, and the candidates run out.
+        self.assertIsNone(identity.search(curve({'aaa': 1, 'ab': 1, 'bbbb': -1, 'b': -1})))
+        # A search that holds a pair at the end of the first stretch stops there.
+        identity.BOTH, identity.REACH, drawn, lineup = 3000, 32, [], identity.lineup
+        identity.lineup = lambda: (drawn.append(cand) or cand for cand in lineup())
+        plan = identity.search(curve(R2C3))
+        self.assertEqual((plan['tried'], len(drawn)), (2693, 3001))
+
     def test_screen_keeps_the_true_d(self):
         F = curve(PROP6)
         r = identity.norm(identity.parts(F), (1, [-2, -2], [3, 0, 4]))
@@ -208,6 +243,24 @@ class IdentityProofs(unittest.TestCase):
 
     def tearDown(self):
         identity.BUDGET = self.budget
+
+    def test_linear_continuation(self):
+        # Proposition 6 with the first stretch cut to 100 candidates: its H is then found among
+        # the linear H that follow, as the 297th candidate.
+        self.addCleanup(setattr, identity, 'BOTH', identity.BOTH)
+        self.addCleanup(setattr, identity, 'REACH', identity.REACH)
+        identity.BOTH, identity.REACH = 100, 12
+        cases = {
+            'prop6': '∀ x y : ℤ, y^3-y=x^4+2*x-2 → False',
+            # Witness (0, 0).
+            'control': '∀ x y : ℤ, y^3-y=x^4+2*x → False',
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            report = search(cases, 3, Path(tmp) / 'proofs')
+        self.assertEqual((report['lean'], report['nanoda']), ('PASS', 'PASS'))
+        self.assertEqual(report['results']['prop6']['status'], 'PROVED')
+        self.assertEqual(report['results']['prop6']['seed']['plan']['tried'], 297)
+        self.assertNotEqual(report['results']['control']['status'], 'PROVED')
 
     def test_proposition_six(self):
         cases = {
