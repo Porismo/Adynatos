@@ -14,6 +14,11 @@ PROP7 = {'aaa': 1, 'a': 1, 'bbbb': -1, 'b': -1, '': -4}
 # y^3 + y^2 - y = x^4 + x + 2 and y^3 + xy = x^4 + x + 4 (Table 1).
 R7C3 = {'aaa': 1, 'aa': 1, 'a': -1, 'bbbb': -1, 'b': -1, '': -2}
 R2C3 = {'aaa': 1, 'ab': 1, 'bbbb': -1, 'b': -1, '': -4}
+# y^3 + y^2 + xy - 3 = x^5, y^3 + 2xy + y + 2x + 1 = x^6 and x^8 + y^3 - y^2 + 4 = 0: no curves
+# of the paper.
+QUINTIC = {'aaa': 1, 'aa': 1, 'ab': 1, 'bbbbb': -1, '': -3}
+SEXTIC = {'aaa': 1, 'ab': 2, 'a': 1, 'bbbbbb': -1, 'b': 2, '': 1}
+OCTIC = {'aaa': 1, 'aa': -1, 'bbbbbbbb': 1, '': 4}
 # y^3 - y^2 - 2xy - 6y = x^4 - 2x - 2: for H = y - 1, three x between the cuts need a prime.
 EXCLUDED = {'aaa': 1, 'aa': -1, 'ab': -2, 'a': -6, 'bbbb': -1, 'b': 2, '': 2}
 
@@ -36,6 +41,11 @@ class Certificates(unittest.TestCase):
         # A Mordell curve has no quartic, and two cubes leave no variable of degree 4.
         self.assertIsNone(identity.curve({'aaa': 1, 'bb': -1, '': -17}))
         self.assertIsNone(identity.curve({'aaa': 1, 'bbb': 1, '': -5}))
+        # c may have any degree from four up, and no other term a higher degree in x.
+        self.assertEqual(identity.curve(QUINTIC)[:3], ('b', 'a', 1))
+        self.assertEqual(identity.curve(SEXTIC)[:3], ('b', 'a', 1))
+        self.assertEqual(identity.curve(OCTIC)[:3], ('b', 'a', 1))
+        self.assertIsNone(identity.curve({**PROP6, 'abbbbb': 1}))
 
     def test_paper_numbers(self):
         # The Bezout constants and the swept primes the paper reports for its own H.
@@ -99,6 +109,35 @@ class Certificates(unittest.TestCase):
         # With the point (1, 1), the same H no longer closes.
         self.assertIsNone(identity.search(curve({**EXCLUDED, '': 7}), budget=3000))
 
+    def test_higher_degree(self):
+        # On the quintic the 22nd candidate is H = y + x^2 - x with d = 3. Between the cuts G is
+        # negative at x = 0 alone, where the equation has no y modulo 2.
+        plan = identity.search(curve(QUINTIC), budget=100)
+        self.assertEqual((plan['H'], plan['d'], plan['tried']), ({(0, 1): 1, (2, 0): 1, (1, 0): -1}, 3, 22))
+        self.assertEqual((plan['sign']['kind'], plan['sign']['fibres']), ('fibres', [[0, 2]]))
+        # On the sextic H = y + 1 takes its sign from the discriminant, which has degree 12.
+        plan = identity.search(curve(SEXTIC), budget=100)
+        self.assertEqual((plan['H'], plan['d'], plan['tried']), ({(0, 1): 1, (0, 0): 1}, 1, 4))
+        self.assertEqual((plan['sign']['kind'], len(plan['sign']['D'])), ('disc', 13))
+        # On the octic the norm of a quadratic H has degree 16, past the limit of 12. The 26th
+        # candidate is the linear H = y + 2x^2 with d = -2, which needs no sign.
+        plan = identity.search(curve(OCTIC), budget=100)
+        self.assertEqual((plan['H'], plan['d'], plan['tried']), ({(0, 1): 1, (2, 0): 2}, -2, 26))
+        # y^3 + y^2 + xy - 2 = x^5 has the point (1, 1), and y^3 + 2xy + y + 2x = x^6 and
+        # x^8 + y^3 - y^2 = 0 the point (0, 0).
+        self.assertIsNone(identity.search(curve({**QUINTIC, '': -2}), budget=1000))
+        self.assertIsNone(identity.search(curve({t: c for t, c in SEXTIC.items() if t}), budget=1000))
+        self.assertIsNone(identity.search(curve({t: c for t, c in OCTIC.items() if t}), budget=1000))
+        # From Python the search takes any degree: on y^3 + 3 = x^10 the fourth candidate is
+        # H = y + 1 with d = -2. A claim comes through a reader that takes total degree at most
+        # eight, so this one has no seed, written as a power or as a product. No Lean test
+        # covers a proof at a degree above eight.
+        plan = identity.search(curve({'aaa': 1, 'bbbbbbbbbb': -1, '': 3}), budget=100)
+        self.assertEqual((plan['H'], plan['d'], plan['tried']), ({(0, 1): 1, (0, 0): 1}, -2, 4))
+        cube = ['+', ['^', ['var', 1], 3], 3]
+        for tenth in (['^', ['var', 0], 10], ['*', ['^', ['var', 0], 5], ['^', ['var', 0], 5]]):
+            self.assertIsNone(identity.discover([['-', cube, tenth]]))
+
     def test_pair(self):
         # No single identity settles y^3 + xy = x^4 + x + 4 within 3000 candidates. Modulo 8,
         # H = y - 1 with d = 3, whose sign needs the discriminant, settles the solutions with
@@ -123,6 +162,15 @@ class Certificates(unittest.TestCase):
         r = identity.norm(identity.parts(F), (1, [-2, -2], [3, 0, 4]))
         table = identity.table()
         self.assertIn(1, table.members(identity.allowed(r, table)))
+
+    def test_screen_of_a_long_norm(self):
+        # No norm on a quartic has degree above 12, and on a curve of degree seven a quadratic H
+        # has one of degree 14. The screen reads every term of it: r = U^2 + 3V^2 keeps d = 3.
+        U, V = [1, 1, 0, 0, 0, 0, 0, 1], [2, 0, 0, 1]
+        r = identity.add(identity.mul(U, U), identity.scale(identity.mul(V, V), 3))
+        self.assertEqual(len(r), 15)
+        table = identity.table()
+        self.assertEqual(table.members(identity.allowed(r, table)), [3])
 
     def test_soluble_curve(self):
         # y^3 - y = x^4 + 2x has the point (0, 0): Proposition 6's H no longer closes.
@@ -177,4 +225,56 @@ class IdentityProofs(unittest.TestCase):
         self.assertEqual(results['pair']['seed']['plan']['first']['sign']['kind'], 'disc')
         self.assertEqual(len(results['excluded']['seed']['plan']['sign']['cases']), 3)
         for key in ('control', 'shifted'):
+            self.assertNotEqual(results[key]['status'], 'PROVED')
+
+    def test_higher_degree(self):
+        identity.BUDGET = 1000
+        cases = {
+            # c of degree five: a sign through one empty fibre, a quadratic H and a pair.
+            'fibre': '∀ x y : ℤ, y^3+y^2+x*y-3 = x^5 → False',
+            'quadratic': '∀ x y : ℤ, y^3-y^2-x*y+2*x+3 = x^5 → False',
+            'pair': '∀ x y : ℤ, y^3+y^2+x*y+3 = x^5 → False',
+            # c of degree six: a sign from the discriminant, d = 21 with classes at 2, 3 and 7,
+            # and a sweep modulo 19.
+            'disc': '∀ x y : ℤ, y^3+2*x*y+y+2*x+1 = x^6 → False',
+            'linear': '∀ x y : ℤ, y^3+y^2-3 = x^6 → False',
+            'sweep': '∀ x y : ℤ, y^3-y^2+y+2*x+1 = x^6 → False',
+            # c of degree eight, where the linear H are left: H = y + 2x^2 with d = -2, which
+            # needs no sign, a sign from the discriminant, which has degree 16, a sign of the
+            # kind 'linear' with d = 2, and a sweep modulo 3.
+            'octic': '∀ x y : ℤ, x^8+y^3-y^2+4 = 0 → False',
+            'octic_disc': '∀ x y : ℤ, y^3+2*x*y+y+2*x+1 = x^8 → False',
+            'octic_linear': '∀ x y : ℤ, y^3+y^2+y+4 = x^8 → False',
+            'octic_sweep': '∀ x y : ℤ, x^8+y^3-y^2-y+3 = 0 → False',
+            # Witnesses (1, 1) and, for the other three, (0, 0).
+            'quintic_control': '∀ x y : ℤ, y^3+y^2+x*y-2 = x^5 → False',
+            'sextic_control': '∀ x y : ℤ, y^3+2*x*y+y+2*x = x^6 → False',
+            'octic_control': '∀ x y : ℤ, x^8+y^3-y^2 = 0 → False',
+            'octic_disc_control': '∀ x y : ℤ, y^3+2*x*y+y+2*x = x^8 → False',
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            report = search(cases, 3, Path(tmp) / 'proofs')
+        self.assertEqual((report['lean'], report['nanoda']), ('PASS', 'PASS'))
+        results = report['results']
+        plans = {}
+        for key in ('fibre', 'quadratic', 'pair', 'disc', 'linear', 'sweep', 'octic', 'octic_disc',
+                    'octic_linear', 'octic_sweep'):
+            self.assertEqual(results[key]['status'], 'PROVED')
+            self.assertEqual(results[key]['seed']['method'], 'quadratic_identity')
+            plans[key] = results[key]['seed']['plan']
+        self.assertEqual(plans['fibre']['sign']['fibres'], [[0, 2]])
+        self.assertEqual(plans['quadratic']['sign']['kind'], 'quadratic')
+        self.assertEqual((plans['pair']['cover'], plans['pair']['m']), (True, 32))
+        self.assertEqual(plans['disc']['sign']['kind'], 'disc')
+        self.assertEqual((plans['linear']['d'], plans['linear']['sign']['kind']), (21, 'linear'))
+        self.assertEqual(plans['sweep']['bad'], [19])
+        self.assertEqual((plans['octic']['d'], plans['octic']['tried']), (-2, 26))
+        plan = plans['octic_disc']
+        self.assertEqual((plan['d'], plan['tried'], plan['sign']['kind']), (1, 4, 'disc'))
+        self.assertEqual(len(plan['sign']['D']), 17)
+        plan = plans['octic_linear']
+        self.assertEqual((plan['d'], plan['tried'], plan['sign']['kind']), (2, 17, 'linear'))
+        plan = plans['octic_sweep']
+        self.assertEqual((plan['d'], plan['tried'], plan['bad']), (-2, 193, [3]))
+        for key in ('quintic_control', 'sextic_control', 'octic_control', 'octic_disc_control'):
             self.assertNotEqual(results[key]['status'], 'PROVED')

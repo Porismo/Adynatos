@@ -190,7 +190,8 @@ def reduce_y(num, F):
 
 # The curve.
 def curve(poly):
-    """(x, y, sigma, F) with F = sigma*poly = y^3 + a(x)*y^2 + b(x)*y + c(x), deg c = 4."""
+    """(x, y, sigma, F) with F = sigma*poly = y^3 + a(x)*y^2 + b(x)*y + c(x), where c has
+    degree n >= 4 and no term has a higher degree in x."""
     vs = sorted({v for t in poly for v in t})
     if len(vs) != 2:
         return None
@@ -204,7 +205,8 @@ def curve(poly):
         top = [(k, c) for k, c in F.items() if k[1] >= 3]
         if len(top) != 1 or top[0][0] != (0, 3) or abs(top[0][1]) != 1:
             continue
-        if max(i for i, _ in F) > 4 or (4, 0) not in F:
+        n = max(i for i, _ in F)
+        if n < 4 or (n, 0) not in F:
             continue
         sigma = top[0][1]
         return xv, yv, sigma, {k: sigma * c for k, c in F.items()}
@@ -857,6 +859,10 @@ def allowed(r, tab):
     n = len(r) - 1
     if n < 2 or n % 2:
         return 0
+    if n >= len(_POWERS[0]):
+        # The norms on a quartic have degree at most 12. A longer one needs more powers.
+        for x, row in enumerate(_POWERS):
+            row.extend(x ** k for k in range(len(row), n + 1))
     g = 0
     for c in r:
         g = gcd(g, c)

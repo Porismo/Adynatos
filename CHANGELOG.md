@@ -6,6 +6,10 @@ What changed, newest first. Dates are those of the merge.
 
 ## Unreleased
 
+### 2026-12-29
+
+- The [quadratic identity search](docs/reference.md#quadratic-identities-on-cubic-curves) now reads a curve y³ + a(x)y² + b(x)y + c(x) = 0 whose c has any degree from four up, where it read degree four alone. Through a claim that is degree five to eight, because the reader that the methods share takes total degree at most eight. The search and the Lean proof did not depend on the degree, apart from a table of powers in the screen. It proves 3 curves with c of degree five in the second run batch of the [second held-out test](https://github.com/Porismo/Adynatos-research/blob/main/heldout/size35-length12/README.md) and none of their 3 controls. That batch was already run, so this is not a held-out result. No proof on a quartic changes.
+
 ### 2026-12-28
 
 - A reduction now [hands its own conclusion to a method](docs/reference.md#composing-reductions-with-methods). After the scaling Y = by every solution lies on the sublattice b ∣ Y, and the scaled curve can have residue classes that none of them reaches. When no chain closes, the engine gives each scaled image, with its substitution, to the methods that take one. The quadratic identity search is the first. It reads only the classes that the solutions reach and writes its step for the equation as written, so Lean never sees the scaled curve. Of the 19 curves in the two run batches of the [second held-out test](https://github.com/Porismo/Adynatos-research/blob/main/heldout/size35-length12/README.md) that the engine left unknown and that the search reads only after a scaling, it proves 5 and none of their 19 controls. With them it proves 32 of the 61 curves of the first batch and 35 of the 58 that the second batch scores. The change was developed on both batches, so these are not held-out results. On 427 benchmark cases the engine writes the same seeds and the same Lean as before, byte for byte.
