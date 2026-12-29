@@ -2,7 +2,8 @@
 
 With --rebuild, Lean also recompiles the saved sources. They must produce the
 saved export byte for byte, and each recorded statement must follow from its
-root theorem.
+root theorem. Use --rebuild only on trusted proof directories, because Lean
+executes any metaprograms in the saved sources.
 """
 import argparse
 import gzip
@@ -31,14 +32,23 @@ def recheck(folder, *, quiet=False, rebuild=False):
     require({'audit.json','proof.ndjson.gz','Claims.lean','nanoda.log'}<=manifest.keys(),'missing files')
     audit=json.loads((folder/'audit.json').read_text())
     roots=audit['roots']
-    require(roots and audit['nanoda']=='PASS' and audit['lean']=='PASS','no double-checked roots')
-    require([r['theorem'] for r in audit['results'].values() if r['status'] in {'IMPOSSIBLE','PROVED'}]==roots,
+    require(roots and len(roots)==len(set(roots)) and audit['nanoda']=='PASS' and audit['lean']=='PASS',
+            'no double-checked roots')
+    results=audit['results']
+    require(isinstance(results,dict) and all(
+        r.get('status') in {'IMPOSSIBLE','PROVED','UNKNOWN'}
+        and (r['status']!='UNKNOWN' or 'theorem' not in r)
+        for r in results.values()), 'invalid result status')
+    require([r['theorem'] for r in results.values() if r['status'] in {'IMPOSSIBLE','PROVED'}]==roots,
             'missing or duplicated root')
-    if 'round_limit' in audit:
+    cases=json.loads((folder/'inputs.json').read_text()) if 'inputs.json' in manifest else None
+    is_claim_batch=('round_limit' in audit or (
+        isinstance(cases,dict) and bool(cases) and all(type(v) is str for v in cases.values())))
+    if is_claim_batch:
         # Theorem search saves the claims it was given. The audit must report them unchanged.
-        require('inputs.json' in manifest,'missing files')
-        cases=json.loads((folder/'inputs.json').read_text())
-        require(all(cases.get(key)==r['statement'] for key,r in audit['results'].items()),
+        require('inputs.json' in manifest and isinstance(cases,dict),'missing files')
+        require(cases.keys()==results.keys()
+                and all(cases[key]==r['statement'] for key,r in results.items()),
                 'inputs.json and audit.json state different claims')
     cfg=dict(use_stdin=True,num_threads=2,stack_size_bytes=67108864,
              nat_extension=True,string_extension=True,permitted_axioms=AXIOMS,
@@ -89,7 +99,7 @@ def bind(folder,audit,data,env):
     bound=['import Claims',*header]
     for i,r in enumerate(r for r in audit['results'].values() if r['status'] in {'IMPOSSIBLE','PROVED'}):
         statement=r['statement'].replace('\n','\n    ')
-        bound.append(f"theorem AdynatosBound{i} : {statement} := @{r['theorem']}")
+        bound.append(f"theorem AdynatosBound{i} : ({statement}) := @{r['theorem']}")
     lean=tool('lean',env)
     with tempfile.TemporaryDirectory() as tmp:
         for module in order:

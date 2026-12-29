@@ -1,41 +1,20 @@
 """Search trusted Lean propositions locally and certify successful claims in Lean and Nanoda."""
 import argparse
+import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import shutil
 import subprocess
 import sys
 import tempfile
+import uuid
 
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT / 'engine'))
-import conic
-import coupled
-import cube_descent
-import cubic
-import dilation
-import divisor_cover
-import exhaustive
-import forced
-import integrality
-import jump
-import norm_factor
-import paired_forms
 import norm_laws
-import quadratic_divisor
-import quadratic_identity
-import quadratic_gap
-import root_obstruction
-import quotient
-import square_tail
-import power_gap
-import product_rules
 import reductions
-import eliminate
-import power_cover
-import power_transport
-import split_norm
 import pure_order
 import compose
 import registry
@@ -43,7 +22,96 @@ from recheck import recheck, source_order
 from leanpipe import checked_cmd, tool, tool_env, write_json, publish, replay, require
 
 MODULES = ['AdynatosCatalogue','AdynatosResidues','AdynatosForward','AdynatosRules','Probe']
+RESIDUE_MODULES = {'Dilation','Exhaustive','QuadraticDivisor','NormFactor','QuadraticIdentity'}
 OPTIONS = 'set_option maxHeartbeats 0\nset_option maxRecDepth 8192\n'
+CACHE_VERSION = 'v1'
+
+
+def _mathlib_fingerprints(env):
+    """Identify the compiled Mathlib modules that MODULES import directly."""
+    paths = [Path(p) for p in env.get('LEAN_PATH', '').split(os.pathsep) if p and p != '.']
+    imports = sorted({
+        mod
+        for name in ('AdynatosCatalogue', 'AdynatosResidues')
+        for mod in re.findall(r'^import\s+(Mathlib\.\S+)', (ROOT/'lean'/(name+'.lean')).read_text(), re.M)
+    })
+    stamps = []
+    for mod in imports:
+        rel = Path(*mod.split('.')).with_suffix('.olean')
+        found = next((base/rel for base in paths if (base/rel).is_file()), None)
+        if found is None:
+            return None
+        st = found.stat()
+        with found.open('rb') as f:
+            head = f.read(65536)
+            if st.st_size > 65536:
+                f.seek(max(0, st.st_size - 65536))
+                tail = f.read(65536)
+            else:
+                tail = b''
+        digest = hashlib.sha256(head + tail).hexdigest()
+        stamps.append((mod, str(found.resolve()), st.st_size, st.st_mtime_ns, digest))
+    return stamps
+
+
+def _cache_dir():
+    raw = os.environ.get('ADYNATOS_CACHE_DIR')
+    if raw:
+        return Path(raw)
+    xdg = os.environ.get('XDG_CACHE_HOME')
+    base = Path(xdg) if xdg else Path.home()/'.cache'
+    return base/'adynatos'/'oleans'
+
+
+def _cache_key(env, lean):
+    stamps = _mathlib_fingerprints(env)
+    if stamps is None:
+        return None
+    version = checked_cmd([lean, '--version'], ROOT, env, stdout=subprocess.PIPE).strip()
+    h = hashlib.sha256()
+    h.update(f'{CACHE_VERSION}\0{version}\0-j2\0-s131072\0'.encode())
+    for mod in MODULES:
+        src = (ROOT/'lean'/(mod+'.lean')).read_bytes()
+        h.update(mod.encode() + b'\0' + hashlib.sha256(src).digest())
+    h.update(json.dumps(stamps, separators=(',', ':')).encode())
+    return h.hexdigest()[:32]
+
+
+def prepare_modules(src, env, lean, compile_one):
+    """Copy MODULES into src and compile them, reusing a verified local .olean cache."""
+    for mod in MODULES:
+        shutil.copyfile(ROOT/'lean'/(mod+'.lean'), src/(mod+'.lean'))
+    disabled = os.environ.get('ADYNATOS_NO_CACHE', '').lower() in {'1', 'true', 'yes'}
+    entry = None
+    if not disabled:
+        key = _cache_key(env, lean)
+        if key:
+            entry = _cache_dir()/key
+            if ((entry/'compile.log').is_file()
+                    and all((entry/(mod+'.olean')).is_file() for mod in MODULES)):
+                try:
+                    for mod in MODULES:
+                        shutil.copyfile(entry/(mod+'.olean'), src/(mod+'.olean'))
+                    return (entry/'compile.log').read_text()
+                except OSError:
+                    pass
+    log = ''
+    for mod in MODULES:
+        log += compile_one(mod)
+    if entry is not None and not entry.exists():
+        tmp = None
+        try:
+            entry.parent.mkdir(parents=True, exist_ok=True)
+            tmp = entry.parent/f'.tmp-{entry.name}-{os.getpid()}-{uuid.uuid4().hex[:8]}'
+            tmp.mkdir()
+            for mod in MODULES:
+                shutil.copyfile(src/(mod+'.olean'), tmp/(mod+'.olean'))
+            (tmp/'compile.log').write_text(log)
+            tmp.rename(entry)
+        except OSError:
+            if tmp is not None:
+                shutil.rmtree(tmp, ignore_errors=True)
+    return log
 
 
 def import_facts(folder, src, compile_one):
@@ -64,6 +132,62 @@ def import_facts(folder, src, compile_one):
         shutil.copyfile(folder/(mod+'.lean'),file)
         compile_one(dest)
     return names
+
+
+def _steps_modules(seeds):
+    """Return (modules, used, methods) needed to compile Steps.lean for these seeds."""
+    modules = ['Jump']
+    # A composed step needs the Lean modules of the step it applies.
+    used = [s for seed in seeds for s in compose.leaves(seed)]
+    methods = {s.get('method') for s in used}
+    methods.update(s['plan']['rule']['kind'] for s in used if s.get('method')=='eliminate')
+    if 'exhaustive' in methods:
+        methods.add('quotient')
+    modules.extend(m for m in ['Dilation','Quotient','Exhaustive'] if m.lower() in methods)
+    if methods & {'forced','cube_descent'}:
+        modules.append('Forced')
+    if 'forced' in methods:
+        modules.append('Sweep')
+    if 'pure_order' in methods:
+        modules.extend(pure_order.MODULES)
+    if 'split_norm' in methods:
+        modules.extend(['CubeSymbol','SplitNorm'])
+    if 'cube_descent' in methods:
+        modules.append('CubeDescent')
+    if methods & {'square_tail','cubic'}:
+        modules.extend(['Reduction','Sieve','Rules'])
+    if 'square_tail' in methods:
+        modules.extend(['NearSquare','SquareTail'])
+    if 'cubic' in methods:
+        modules.extend(['Gap','Cubic'])
+    if methods & {'power_gap','power_cover'}:
+        modules.append('PowerGap')
+    if 'power_cover' in methods:
+        modules.extend(['FamilyCover','PowerCover'])
+    if methods & {'conic','divisor_cover'}:
+        methods.update(['norm_factor','quadratic_divisor'])
+    if any(s.get('method')=='norm_factor' and ('shifts' in s['plan'] or 'tables' in s['plan'])
+           for s in used):
+        methods.add('quadratic_divisor')
+    if 'quadratic_divisor' in methods:
+        modules.append('QuadraticDivisor')
+    if 'quadratic_identity' in methods:
+        modules.append('QuadraticIdentity')
+    if 'quadratic_gap' in methods:
+        modules.append('QuadraticGap')
+    if 'root_obstruction' in methods:
+        modules.append('RootObstruction')
+    if 'norm_factor' in methods:
+        modules.append('NormFactor')
+    if 'reductions' in methods:
+        modules.extend(reductions.MODULES)
+    elif 'product_rules' in methods:
+        modules.extend(['Refutation','FiniteRules','ProductRules'])
+    if methods & {'integrality','coupled'}:
+        modules.append('Integrality')
+    if 'coupled' in methods:
+        modules.append('Coupled')
+    return modules, used, methods
 
 
 def propose(cases, src, compile_one, imports):
@@ -104,57 +228,7 @@ def propose(cases, src, compile_one, imports):
         if name in traces:
             write_json(src/(name+'.json'), traces[name])
     if seeds:
-        modules = ['Jump']
-        # A composed step needs the Lean modules of the step it applies.
-        used = [s for seed in seeds.values() for s in compose.leaves(seed)]
-        methods = {s.get('method') for s in used}
-        methods.update(s['plan']['rule']['kind'] for s in used if s.get('method')=='eliminate')
-        if 'exhaustive' in methods:
-            methods.add('quotient')
-        modules.extend(m for m in ['Dilation','Quotient','Exhaustive'] if m.lower() in methods)
-        if methods & {'forced','cube_descent'}:
-            modules.append('Forced')
-        if 'forced' in methods:
-            modules.append('Sweep')
-        if 'pure_order' in methods:
-            modules.extend(pure_order.MODULES)
-        if 'split_norm' in methods:
-            modules.extend(['CubeSymbol','SplitNorm'])
-        if 'cube_descent' in methods:
-            modules.append('CubeDescent')
-        if methods & {'square_tail','cubic'}:
-            modules.extend(['Reduction','Sieve','Rules'])
-        if 'square_tail' in methods:
-            modules.extend(['NearSquare','SquareTail'])
-        if 'cubic' in methods:
-            modules.extend(['Gap','Cubic'])
-        if methods & {'power_gap','power_cover'}:
-            modules.append('PowerGap')
-        if 'power_cover' in methods:
-            modules.extend(['FamilyCover','PowerCover'])
-        if methods & {'conic','divisor_cover'}:
-            methods.update(['norm_factor','quadratic_divisor'])
-        if any(s.get('method')=='norm_factor' and ('shifts' in s['plan'] or 'tables' in s['plan'])
-               for s in used):
-            methods.add('quadratic_divisor')
-        if 'quadratic_divisor' in methods:
-            modules.append('QuadraticDivisor')
-        if 'quadratic_identity' in methods:
-            modules.append('QuadraticIdentity')
-        if 'quadratic_gap' in methods:
-            modules.append('QuadraticGap')
-        if 'root_obstruction' in methods:
-            modules.append('RootObstruction')
-        if 'norm_factor' in methods:
-            modules.append('NormFactor')
-        if 'reductions' in methods:
-            modules.extend(reductions.MODULES)
-        elif 'product_rules' in methods:
-            modules.extend(['Refutation','FiniteRules','ProductRules'])
-        if methods & {'integrality','coupled'}:
-            modules.append('Integrality')
-        if 'coupled' in methods:
-            modules.append('Coupled')
+        modules, used, methods = _steps_modules(seeds.values())
         for mod in modules:
             shutil.copyfile(ROOT/'lean'/(mod+'.lean'),src/(mod+'.lean'))
             compile_one(mod)
@@ -198,9 +272,8 @@ def claims_text(rows, tactic=False, facts=()):
     # A direct proof may ignore the proposed intermediate theorem entirely.
     needs_steps = any(r.get('seed') and (tactic or r['seed']['name'] in r.get('term',''))
                       for r in rows.values() if r['status']=='PROVED')
-    has_residues = needs_steps and any(r.get('seed',{}).get('method') in ('dilation','exhaustive','quadratic_divisor','norm_factor',
-                                                                            'quadratic_identity')
-                       for r in rows.values())
+    all_seeds = [r['seed'] for r in rows.values() if r.get('seed')]
+    has_residues = needs_steps and bool(set(_steps_modules(all_seeds)[0]) & RESIDUE_MODULES)
     if not tactic and not has_residues and any('Adynatos.Residues.' in row.get('term','') for row in rows.values()):
         checker = (ROOT/'lean/AdynatosResidues.lean').read_text()
         imports = ''.join(line for line in imports.splitlines(True) if line not in checker) + checker
@@ -234,10 +307,7 @@ def search(cases, depth, out, facts_dir=None, *, targets=None, declarations=None
         def compile_one(mod):
             return checked_cmd([lean,'-j2','-s131072','-o',mod+'.olean',mod+'.lean'],
                                src,env,stdout=subprocess.PIPE)
-        log = ''
-        for mod in MODULES:
-            shutil.copyfile(ROOT/'lean'/(mod+'.lean'), src/(mod+'.lean'))
-            log += compile_one(mod)
+        log = prepare_modules(src, env, lean, compile_one)
         facts = import_facts(facts_dir,src,compile_one)
         imports = 'import Probe\n' + ('import Facts\n' if facts else '')
         seeds = propose(cases,src,compile_one,imports)

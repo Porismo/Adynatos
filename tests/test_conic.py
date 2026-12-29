@@ -4,7 +4,8 @@ import shutil
 import tempfile
 import unittest
 
-from theorems import conic, search, tool_env
+from theorems import search, tool_env
+import conic
 
 
 class ConicSearch(unittest.TestCase):

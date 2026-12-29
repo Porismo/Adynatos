@@ -4,7 +4,6 @@
 checkout. Run it under `lake env` in a Lake package that requires Adynatos.
 That environment provides Lean, its checkers and mathlib.
 """
-import os
 import runpy
 import shutil
 import sys
@@ -36,6 +35,35 @@ COMMANDS = {
 CHECKERS = ('lean', 'leanexport', 'nanoda_bin')
 
 
+def required_checkers(name, args):
+    """The external toolchain binaries this invocation actually needs."""
+    if {'-h', '--help'} & set(args):
+        return ()
+    if name in ('compile_manifest', 'check'):
+        return ()
+    if name == 'recheck':
+        return CHECKERS if '--rebuild' in args else ('nanoda_bin',)
+    if name == 'catalogue':
+        return ('nanoda_bin',) if '--replay' in args else CHECKERS
+    if name == 'prove':
+        if '--lean' not in args and not any(a.startswith('--lean=') for a in args):
+            return ()
+        return CHECKERS if '--nanoda' in args else ('lean',)
+    return CHECKERS
+
+
+def _tool_path():
+    engine = str(ROOT/'engine')
+    saved = list(sys.path)
+    try:
+        if engine not in sys.path:
+            sys.path.insert(0, engine)
+        from leanpipe import tool_env
+        return tool_env().get('PATH')
+    finally:
+        sys.path[:] = saved
+
+
 def usage():
     width = max(map(len, COMMANDS))
     rows = '\n'.join(f'  {name:<{width}}  {summary}' for name, (_, _, summary) in COMMANDS.items())
@@ -58,13 +86,21 @@ def main(argv=None):
         print(f'adynatos: unknown command {name!r}', file=sys.stderr)
         return 2
     script, leading, _ = COMMANDS[name]
-    missing = [tool for tool in CHECKERS if not shutil.which(tool)]
-    if missing and not {'-h', '--help'} & set(rest):
-        print(f'adynatos: {", ".join(missing)} not on PATH. Run it under `lake env` '
-              'in a Lake package that requires Adynatos.', file=sys.stderr)
+    needed = required_checkers(name, rest)
+    if needed:
+        search_path = _tool_path()
+        missing = [tool for tool in needed if not shutil.which(tool, path=search_path)]
+        if missing:
+            print(f'adynatos: {", ".join(missing)} not on PATH. Run it under `lake env` '
+                  'in a Lake package that requires Adynatos.', file=sys.stderr)
     path = ROOT/script
-    # The scripts import each other and the engine's modules by name, as in a checkout.
-    sys.path[:0] = [str(path.parent), str(ROOT), str(ROOT/'engine')]
-    sys.argv = [f'adynatos {name}', *leading, *rest]
-    runpy.run_path(str(path), run_name='__main__')
+    saved_path, saved_argv = list(sys.path), list(sys.argv)
+    try:
+        # The scripts import each other and the engine's modules by name, as in a checkout.
+        sys.path[:0] = [str(path.parent), str(ROOT), str(ROOT/'engine')]
+        sys.argv = [f'adynatos {name}', *leading, *rest]
+        runpy.run_path(str(path), run_name='__main__')
+    finally:
+        sys.path[:] = saved_path
+        sys.argv[:] = saved_argv
     return 0

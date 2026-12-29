@@ -6,8 +6,9 @@ import shutil
 import tempfile
 import unittest
 
-from theorems import ROOT,power_cover,search,tool_env
+from theorems import ROOT, search, tool_env
 import family_cover as cover
+import power_cover
 from leanpipe import certify
 
 

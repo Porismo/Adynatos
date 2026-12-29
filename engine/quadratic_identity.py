@@ -20,387 +20,66 @@ over each x between the cuts. An identity whose classes give the symbol -1 at on
 the solutions modulo a power of one prime settles that part, and two whose parts cover
 every solution settle the curve.
 """
-import cmath
-from fractions import Fraction
+from collections import OrderedDict
 from itertools import combinations, product
-from math import gcd, isqrt, lcm, prod
+from math import gcd, isqrt, prod
 from operator import mul as mul_
 
-import dilation
-import exhaustive
 import jump
+from curve_forms import (
+    RHO_STEPS,
+    add,
+    as_H,
+    as_y,
+    b_add,
+    b_mul,
+    b_x,
+    bezout,
+    cofactor_T0,
+    crt,
+    curve,
+    deriv,
+    discriminant,
+    divmod_,
+    ext_gcd,
+    factor,
+    from_y,
+    integral_form,
+    is_prime,
+    monic,
+    mul,
+    norm,
+    norm_forms,
+    odd_primes,
+    parts,
+    peval,
+    pgcd,
+    rational,
+    reduce_y,
+    roots,
+    scale,
+    search_key,
+    square_class,
+    squarefree,
+    taylor,
+    trim,
+    valuation,
+    value,
+)
 from quadratic_divisor import negative_symbol
+from quadratic_identity_emit import MEM, NS, emit, lst
 
-NS = 'Adynatos.QuadraticIdentity'
-MEM = 'simp only [List.mem_cons, List.not_mem_nil, or_false]'
 BUDGET = 441992      # candidates H tried per curve
 BOTH = 150000        # the first of them, by height, are linear and quadratic
 REACH = 32           # the rest are the linear H that follow, up to this height
 LIMIT_P = 5000       # largest prime swept in Lean
+MAX_PRIME = 10 ** 12  # largest prime factor accepted for Lean norm_num checks
 UNITS = (2, 3, 5, 7, 11, 13)
 SCREEN = [p for p in range(3, 400) if all(p % q for q in range(2, isqrt(p) + 1))]
-
-
-# Univariate polynomials over Q: coefficient lists, lowest degree first, no trailing zeros.
-def trim(p):
-    p = list(p)
-    while p and p[-1] == 0:
-        p.pop()
-    return p
-
-
-def add(p, q, s=1):
-    r = [0] * max(len(p), len(q))
-    for i, c in enumerate(p):
-        r[i] += c
-    for i, c in enumerate(q):
-        r[i] += s * c
-    return trim(r)
-
-
-def mul(p, q):
-    if not p or not q:
-        return []
-    r = [0] * (len(p) + len(q) - 1)
-    for i, a in enumerate(p):
-        if a:
-            for j, b in enumerate(q):
-                r[i + j] += a * b
-    return trim(r)
-
-
-def scale(p, c):
-    return trim([c * a for a in p])
-
-
-def peval(p, x):
-    v = 0
-    for c in reversed(p):
-        v = v * x + c
-    return v
-
-
-def divmod_(p, q):
-    p = [Fraction(c) for c in p]
-    out = [Fraction(0)] * max(len(p) - len(q) + 1, 0)
-    while p and len(p) >= len(q):
-        c = p[-1] / q[-1]
-        k = len(p) - len(q)
-        out[k] = c
-        for i, b in enumerate(q):
-            p[i + k] -= c * b
-        p = trim(p)
-    return trim(out), p
-
-
-def monic(p):
-    return [Fraction(c) / p[-1] for c in p]
-
-
-def pgcd(a, b):
-    a, b = trim(a), trim(b)
-    while b:
-        a, b = b, divmod_(a, b)[1]
-    return monic(a) if a else []
-
-
-def ext_gcd(a, b):
-    """g, s, t with s*a + t*b = g and g monic."""
-    r0, r1 = trim([Fraction(c) for c in a]), trim([Fraction(c) for c in b])
-    s0, s1, t0, t1 = [Fraction(1)], [], [], [Fraction(1)]
-    while r1:
-        q, r = divmod_(r0, r1)
-        r0, r1 = r1, r
-        s0, s1 = s1, add(s0, mul(q, s1), -1)
-        t0, t1 = t1, add(t0, mul(q, t1), -1)
-    lead = r0[-1]
-    return [c / lead for c in r0], [c / lead for c in s0], [c / lead for c in t0]
-
-
-def deriv(p):
-    return trim([i * c for i, c in enumerate(p)][1:])
-
-
-def squarefree(p):
-    """Yun's algorithm: (monic factor, multiplicity) pairs."""
-    p = monic(trim(p))
-    out = []
-    if len(p) <= 1:
-        return out
-    a = pgcd(p, deriv(p))
-    b = divmod_(p, a)[0]
-    d = add(divmod_(deriv(p), a)[0], deriv(b), -1)
-    i = 1
-    while len(b) > 1:
-        a = pgcd(b, d)
-        b = divmod_(b, a)[0]
-        d = add(divmod_(d, a)[0], deriv(b), -1)
-        if len(a) > 1:
-            out.append((a, i))
-        i += 1
-    return out
-
-
-# Polynomials in x and y: {(i, j): c} for c*x^i*y^j.
-def b_add(p, q, s=1):
-    r = dict(p)
-    for k, c in q.items():
-        r[k] = r.get(k, 0) + s * c
-    return {k: c for k, c in r.items() if c}
-
-
-def b_mul(p, q):
-    r = {}
-    for (i, j), a in p.items():
-        for (k, l), b in q.items():
-            r[(i + k, j + l)] = r.get((i + k, j + l), 0) + a * b
-    return {k: c for k, c in r.items() if c}
-
-
-def b_x(p):
-    return {(i, 0): c for i, c in enumerate(p) if c}
-
-
-def as_y(p):
-    """Coefficients in y, each a polynomial in x."""
-    cs = [[] for _ in range(max((j for _, j in p), default=-1) + 1)]
-    for (i, j), c in p.items():
-        cs[j] = add(cs[j], [0] * i + [c])
-    return cs
-
-
-def from_y(cs):
-    return {(i, j): c for j, cf in enumerate(cs) for i, c in enumerate(cf) if c}
-
-
-def value(p, x, y, m):
-    return sum(c * pow(x, i, m) * pow(y, j, m) for (i, j), c in p.items()) % m
-
-
-def reduce_y(num, F):
-    """Quotient and remainder of num by F, which is monic of degree 3 in y."""
-    n = as_y(num)
-    f = as_y(F)
-    q = [[] for _ in range(max(len(n) - 3, 0))]
-    for j in range(len(n) - 1, 2, -1):
-        c = n[j]
-        if c:
-            q[j - 3] = c
-            for i in range(4):
-                n[j - 3 + i] = add(n[j - 3 + i], mul(c, f[i]), -1)
-    return from_y(q), from_y(n[:3])
-
-
-# The curve.
-def curve(poly):
-    """(x, y, sigma, F) with F = sigma*poly = y^3 + a(x)*y^2 + b(x)*y + c(x), where c has
-    degree n >= 4 and no term has a higher degree in x."""
-    vs = sorted({v for t in poly for v in t})
-    if len(vs) != 2:
-        return None
-    for yv in vs:
-        xv = vs[1] if yv == vs[0] else vs[0]
-        F = {}
-        for t, c in poly.items():
-            k = (t.count(xv), t.count(yv))
-            F[k] = F.get(k, 0) + c
-        F = {k: c for k, c in F.items() if c}
-        top = [(k, c) for k, c in F.items() if k[1] >= 3]
-        if len(top) != 1 or top[0][0] != (0, 3) or abs(top[0][1]) != 1:
-            continue
-        n = max(i for i, _ in F)
-        if n < 4 or (n, 0) not in F:
-            continue
-        sigma = top[0][1]
-        return xv, yv, sigma, {k: sigma * c for k, c in F.items()}
-    return None
-
-
-def search_key(F):
-    """A name for the curve F that it shares with F(-x, y), which the search treats alike.
-
-    The candidates H are closed under x -> -x, so both curves have the same identities at
-    the same heights. They are not closed under y -> -y: a linear H = alpha*y + beta(x) is
-    tried with alpha > 0 only, so F(x, -y) is another search."""
-    mirrored = {(i, j): c * (-1) ** i for (i, j), c in F.items()}
-    return min(tuple(sorted(F.items())), tuple(sorted(mirrored.items())))
-
-
-def parts(F):
-    cs = as_y(F)
-    return cs[2], cs[1], cs[0]
-
-
-def norm(abc, cand):
-    """r(x) with H*T0 = r on the curve, for H = alpha*y + beta or q*y^2 + B*y + C."""
-    a, b, c = abc
-    if len(cand) == 2:
-        alpha, beta = cand
-        t0 = add(add(scale(b, alpha * alpha), scale(mul(a, beta), -alpha)), mul(beta, beta))
-        return add(mul(beta, t0), scale(c, -alpha ** 3))
-    q, B, C = cand
-    L = add(add(scale(b, q * q), scale(C, -q)), add(scale(mul(a, B), -q), mul(B, B)))
-    M = add(add(scale(c, q * q), scale(mul(a, C), -q)), mul(B, C))
-    return add(add(scale(mul(M, M), q), scale(mul(mul(B, L), M), -1)), mul(C, mul(L, L)))
-
-
-def cofactor_T0(abc, cand):
-    a, b, _ = abc
-    if len(cand) == 2:
-        alpha, beta = cand
-        t1 = add(scale(a, alpha * alpha), scale(beta, -alpha))
-        t0 = add(add(scale(b, alpha * alpha), scale(mul(a, beta), -alpha)), mul(beta, beta))
-        return from_y([t0, t1, [alpha * alpha]])
-    q, B, C = cand
-    L = add(add(scale(b, q * q), scale(C, -q)), add(scale(mul(a, B), -q), mul(B, B)))
-    M = add(add(scale(abc[2], q * q), scale(mul(a, C), -q)), mul(B, C))
-    S = from_y([add(scale(a, q), B, -1), [q]])
-    inner = from_y([add(mul(B, L), scale(M, -q)), scale(L, q)])
-    return b_add(b_x(mul(L, L)), b_mul(S, inner))
-
-
-def as_H(cand):
-    if len(cand) == 2:
-        return b_add({(0, 1): cand[0]}, b_x(cand[1]))
-    q, B, C = cand
-    return b_add(b_add({(0, 2): q}, from_y([[], B])), b_x(C))
-
-
-# Norm forms kappa*r = U^2 + d*V^2.
-def roots(p):
-    p = [complex(c) for c in trim(p)]
-    n = len(p) - 1
-    if n < 1:
-        return []
-    p = [c / p[-1] for c in p]
-    radius = 1 + max(abs(c) for c in p[:-1])
-    z = [radius * 0.5 * cmath.exp(2j * cmath.pi * (k + 0.25) / n) for k in range(n)]
-    dp = [k * p[k] for k in range(1, n + 1)]
-    for _ in range(500):
-        worst = 0
-        for i in range(n):
-            dv = peval(dp, z[i])
-            if dv == 0:
-                z[i] += 1e-6
-                continue
-            ratio = peval(p, z[i]) / dv
-            s = sum(1 / (z[i] - z[j]) for j in range(n) if j != i and z[i] != z[j])
-            off = ratio / (1 - ratio * s)
-            z[i] -= off
-            worst = max(worst, abs(off) / max(1, abs(z[i])))
-        if worst < 1e-14:
-            break
-    return z
-
-
-def rational(z, den=10 ** 6, tol=1e-6):
-    if abs(z.imag) > tol * max(1, abs(z)):
-        return None
-    fr = Fraction(z.real).limit_denominator(den)
-    return fr if abs(fr - z.real) <= tol * max(1, abs(z.real)) else None
-
-
-def square_class(fr, bound=10 ** 4):
-    """The squarefree integer in the square class of a nonzero rational, if it is small."""
-    n = fr.numerator * fr.denominator
-    sign, n, out, f = (-1 if n < 0 else 1), abs(n), 1, 2
-    while f * f <= n and f < 2000:
-        while n % (f * f) == 0:
-            n //= f * f
-        if n % f == 0:
-            out *= f
-            n //= f
-        f += 1
-    if n > 1 and isqrt(n) ** 2 != n:
-        out *= n
-    return sign * out if out <= bound else None
-
-
-def integral_form(r, A, ur, vr, d):
-    lc = Fraction(r[-1])
-    U, V = scale(mul(A, ur), lc), scale(mul(A, vr), lc)
-    den = 1
-    for c in U + V:
-        den = lcm(den, Fraction(c).denominator)
-    U, V = [int(Fraction(c) * den) for c in U], [int(Fraction(c) * den) for c in V]
-    kappa = lc * den * den
-    if kappa.denominator != 1:
-        return None
-    kappa = int(kappa)
-    g = 0
-    for c in U + V:
-        g = gcd(g, c)
-    f = 2
-    while f <= g:
-        if g % f == 0 and kappa % (f * f) == 0:
-            U, V, kappa, g = [c // f for c in U], [c // f for c in V], kappa // (f * f), g // f
-        elif g % f == 0:
-            g //= f
-        else:
-            f += 1
-    if add(mul(U, U), scale(mul(V, V), d)) != scale(r, kappa):
-        return None
-    return kappa, d, trim(U), trim(V)
-
-
-def norm_forms(r, limit=12):
-    """Every (kappa, d, U, V) with kappa*r = U^2 + d*V^2 that a split of the roots shows."""
-    if len(r) < 2:
-        return []
-    A, Q = [Fraction(1)], [Fraction(1)]
-    for f, e in squarefree(r):
-        A = mul(A, [Fraction(1)] if e < 2 else _power(f, e // 2))
-        if e % 2:
-            Q = mul(Q, f)
-    nq = len(Q) - 1
-    if nq % 2 or nq == 0 or nq > limit:
-        return []
-    zs = roots(Q)
-    found = {}
-    for S in combinations(range(nq), nq // 2):
-        if 0 not in S:
-            continue
-        M, Mp = [1], [1]
-        for i in range(nq):
-            if i in S:
-                M = mul(M, [-zs[i], 1])
-            else:
-                Mp = mul(Mp, [-zs[i], 1])
-        u = [(a + b) / 2 for a, b in zip(M, Mp)]
-        delta = [(a - b) / 2 for a, b in zip(M, Mp)]
-        ur = [rational(c) for c in u]
-        if any(c is None for c in ur):
-            continue
-        j = max(range(len(delta)), key=lambda k: abs(delta[k]))
-        if abs(delta[j]) < 1e-9:
-            continue
-        t = rational(delta[j] ** 2, den=10 ** 8)
-        if not t:
-            continue
-        sf = square_class(t)
-        if sf is None or -sf == -1:
-            continue
-        d = -sf
-        vr = [rational(c / cmath.sqrt(-d)) for c in delta]
-        if any(c is None for c in vr):
-            continue
-        if trim(add(mul(ur, ur), scale(mul(vr, vr), d))) != trim(Q):
-            continue
-        form = integral_form(r, A, ur, vr, d)
-        if form:
-            found.setdefault((d, tuple(form[2]), tuple(form[3])), form)
-    return list(found.values())
-
-
-def _power(p, n):
-    out = [Fraction(1)]
-    for _ in range(n):
-        out = mul(out, p)
-    return out
-
+SOLUTIONS_CACHE = 512
 
 # Residue classes of H at the primes of 2d.
-_SOLUTIONS = {}
+_SOLUTIONS = OrderedDict()
 
 
 class Given(dict):
@@ -417,17 +96,15 @@ def solutions(F, m):
     if isinstance(F, Given):
         return F.classes(m)
     key = (frozenset(F.items()), m)
-    if key not in _SOLUTIONS:
-        _SOLUTIONS[key] = [(x, y) for x in range(m) for y in range(m) if value(F, x, y, m) == 0]
-    return _SOLUTIONS[key]
-
-
-def valuation(n, l):
-    v = 0
-    while n % l == 0:
-        n //= l
-        v += 1
-    return v
+    cached = _SOLUTIONS.get(key)
+    if cached is not None:
+        _SOLUTIONS.move_to_end(key)
+        return cached
+    rows = [(x, y) for x in range(m) for y in range(m) if value(F, x, y, m) == 0]
+    _SOLUTIONS[key] = rows
+    if len(_SOLUTIONS) > SOLUTIONS_CACHE:
+        _SOLUTIONS.popitem(last=False)
+    return rows
 
 
 def levels(F, H, l, c, bound):
@@ -446,17 +123,6 @@ def levels(F, H, l, c, bound):
     return out
 
 
-def odd_primes(n):
-    return [q for q in range(3, abs(n) + 1, 2) if abs(n) % q == 0 and all(q % r for r in range(3, q, 2))]
-
-
-def crt(pairs):
-    x, m = 0, 1
-    for r, n in pairs:
-        x, m = x + m * (((r - x) * pow(m, -1, n)) % n), m * n
-    return x % m
-
-
 def _primes(d):
     """The primes read, the modulus of the symbol and whether 2 splits, for this d."""
     split = (-d) % 8 == 1
@@ -469,11 +135,11 @@ def _combo(d, k, split, locs, pick):
     """The stripped factor s and the residues of H/s modulo k for one group at each prime,
     when they fix the symbol -1."""
     s = prod(loc['l'] ** v for loc, (v, _) in zip(locs, pick))
-    parts = []
+    parts_ = []
     for loc, (v, u) in zip(locs, pick):
         mod = loc['l'] ** loc['c']
-        parts.append(((u * pow(s // loc['l'] ** v, -1, mod)) % mod, mod))
-    r0 = crt(parts) if parts else 0
+        parts_.append(((u * pow(s // loc['l'] ** v, -1, mod)) % mod, mod))
+    r0 = crt(parts_) if parts_ else 0
     rs = [r0 % k] if d > 0 else sorted({r0 % k, (-r0) % k})
     if split:
         good = all(gcd(r, k) == 1 and negative_symbol(r, k) for r in rs)
@@ -607,14 +273,6 @@ def linear_sign(abc, cand, kappa):
     return dict(kind='linear', alpha=alpha, t1=t1, G=G, k=k)
 
 
-def taylor(p, x0, s=1):
-    """Coefficients of p(x0 + s*t) in t."""
-    out = []
-    for c in reversed(p):
-        out = add(mul(out, [x0, s]), [c])
-    return out
-
-
 def empty_fibre(F, x0, limit=200):
     """A prime modulo which F(x0, y) has no root, so no integer point lies over x0."""
     for p in range(2, limit):
@@ -650,16 +308,6 @@ def curve_sign(F, abc, cand, kappa, reach=64, window=40):
         fibres.append([x0, p])
     return dict(kind='fibres', alpha=alpha, t1=t1, G=G, left=left, right=right,
                 below=taylor(G, left, -1), above=taylor(G, right), fibres=fibres)
-
-
-def discriminant(abc):
-    """The discriminant in y of y^3 + a*y^2 + b*y + c, a polynomial in x."""
-    a, b, c = abc
-    out = []
-    for t in (mul(mul(a, a), mul(b, b)), scale(mul(b, mul(b, b)), -4), scale(mul(mul(a, mul(a, a)), c), -4),
-              scale(mul(c, c), -27), scale(mul(a, mul(b, c)), 18)):
-        out = add(out, t)
-    return out
 
 
 def disc_sign(F, abc, cand, kappa, reach=64, window=40):
@@ -706,63 +354,6 @@ def disc_sign(F, abc, cand, kappa, reach=64, window=40):
                 above=taylor(nD, right), cases=cases)
 
 
-def bezout(U, V):
-    """E*U + G*V = N with integer E, G and positive N, when U and V are coprime."""
-    g, s, t = ext_gcd(U, V)
-    if len(g) != 1:
-        return None
-    den = 1
-    for c in s + t:
-        den = lcm(den, Fraction(c).denominator)
-    E, G = [int(Fraction(c) * den) for c in s], [int(Fraction(c) * den) for c in t]
-    h = gcd(gcd(*E, *G), den)
-    return [c // h for c in E], [c // h for c in G], den // h
-
-
-def is_prime(n):
-    if n < 2:
-        return False
-    for p in (2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37):
-        if n % p == 0:
-            return n == p
-    d, s = n - 1, 0
-    while d % 2 == 0:
-        d, s = d // 2, s + 1
-    for a in (2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37):
-        x = pow(a, d, n)
-        if x in (1, n - 1):
-            continue
-        for _ in range(s - 1):
-            x = x * x % n
-            if x == n - 1:
-                break
-        else:
-            return False
-    return True
-
-
-def factor(n):
-    """Prime factors of a positive integer with multiplicity."""
-    if n == 1:
-        return []
-    if is_prime(n):
-        return [n]
-    for p in range(2, 1000):
-        if n % p == 0:
-            return [p] + factor(n // p)
-    for c in range(1, 50):
-        x = y = 2
-        g = 1
-        while g == 1:
-            x = (x * x + c) % n
-            y = (y * y + c) % n
-            y = (y * y + c) % n
-            g = gcd(abs(x - y), n)
-        if g != n:
-            return sorted(factor(g) + factor(n // g))
-    raise ValueError('factorisation failed')
-
-
 def common_zero(F, H, T, U, V, p):
     for x in range(p):
         if peval(U, x) % p or peval(V, x) % p:
@@ -792,7 +383,10 @@ def _checked(F, abc, cand, H, T0, kappa, d, U, V):
     if bz is None:
         return None
     E, G, N = bz
-    fs = factor(N)
+    try:
+        fs = factor(N, max_prime=MAX_PRIME)
+    except ValueError:
+        return None
     primes = sorted(set(fs))
     bad = [p for p in primes if p > 2 and negative_symbol(-d, p)]
     if any(p > LIMIT_P for p in bad) or any(common_zero(F, H, T, U, V, p) for p in bad):
@@ -1097,200 +691,3 @@ def discover(trees):
             xv, yv, sigma, _ = found
             return dict(method='quadratic_identity', poly=poly, variables=''.join(binders.values()),
                         args=list(binders), plan=export(xv, yv, sigma, plan))
-
-
-# Lean.
-def lst(xs):
-    return '[' + ', '.join(map(str, xs)) + ']'
-
-
-def emit(poly, variables, plan):
-    prop = f'∀ {" ".join(variables)} : ℤ, {exhaustive.equation(poly)} → False'
-    head = f'intro {" ".join(variables)} eq'
-    if not plan.get('cover'):
-        return prop, '\n'.join([head] + _single(poly, plan))
-    # A pair: modulo m every solution has the residue of the first H that its plan settles
-    # or the residue of the second H that the second plan settles.
-    xv, yv, l, m = plan['x'], plan['y'], plan['l'], plan['m']
-    order = xv + yv
-    expr = lambda p: dilation.expression(p, order, {v: v for v in order}) if p else '(0:ℤ)'
-    form = lambda p: dilation.expression(p, order) if p else '(.lit 0)'
-    L, kept = [head], []
-    for name in ('first', 'second'):
-        sub = plan[name]
-        rs = next(loc['rs'] for loc in sub['residues']['locs'] if loc['l'] == l)
-        kept.append(lst(rs))
-        L += [f'have {name} : {expr(sub["H"])} % {m} ∈ {kept[-1]} → False := by', f'  intro mem{l}']
-        L += ['  ' + line for line in _single(poly, sub)]
-    L += [f'exact ({NS}.restrict_or {m} {form(poly)} {form(plan["first"]["H"])} {form(plan["second"]["H"])}',
-          f'  {kept[0]} {kept[1]} [{xv}, {yv}] (by decide)',
-          '  (by simp only [List.length_cons, List.length_nil]; decide +kernel) eq).elim first second']
-    return prop, '\n'.join(L)
-
-
-def _single(poly, plan):
-    """The proof from one identity after the variables and the equation are introduced.
-    When the residue plan names a given prime, its membership is already in scope."""
-    xv, yv = plan['x'], plan['y']
-    order = xv + yv
-    expr = lambda p: dilation.expression(p, order, {v: v for v in order}) if p else '(0:ℤ)'
-    form = lambda p: dilation.expression(p, order) if p else '(.lit 0)'
-    uni = lambda p: {xv * i: c for i, c in enumerate(p) if c}
-    text = lambda p: jump.expr(uni(p)) if any(p) else '0'
-    d, N = plan['d'], plan['N']
-    H, T, U, V = expr(plan['H']), expr(plan['T']), expr(uni(plan['U'])), expr(uni(plan['V']))
-    fP, fH, fT, fU, fV = form(poly), form(plan['H']), form(plan['T']), form(uni(plan['U'])), form(uni(plan['V']))
-    k = jump.expr(plan['k']) if plan['k'] else '0'
-    L = [f'have iden : {H} * {T} = {U} ^ 2 + ({d}) * {V} ^ 2 := by',
-         f'  linear_combination ({k}) * eq',
-         f'have bez : ({N} : ℤ) = {expr(uni(plan["E"]))} * {U} + {expr(uni(plan["G"]))} * {V} := by ring',
-         f'have last : ∀ p : ℕ, p.Prime → jacobiSym (-({d})) p = -1 → (p : ℤ) ∣ {H} →',
-         f'    (p : ℤ) ∣ {T} → (p : ℤ) ∣ {U} → (p : ℤ) ∣ {V} → False := by',
-         '  intro p hp hJ hH hT hU hV',
-         f'  have hN : (p : ℤ) ∣ {N} := by',
-         '    rw [bez]; exact dvd_add (dvd_mul_of_dvd_right hU _) (dvd_mul_of_dvd_right hV _)',
-         f'  have hl := {NS}.bounded hp hN {lst(plan["primes"])} {plan["exponent"]} (by norm_num) (by norm_num)',
-         f'  {MEM} at hl' if plan['primes'] else '  simp only [List.not_mem_nil] at hl']
-    if plan['primes']:
-        L.append('  rcases hl with ' + ' | '.join('rfl' for _ in plan['primes']))
-    for p in plan['primes']:
-        if p in plan['bad']:
-            L += [f'  · exact {NS}.exclude {p} {fP} {lst([fU, fV])} {lst([fH, fT])} {xv} {yv}',
-                  '      (by decide) (by decide +kernel) eq ⟨hU, hV, trivial⟩ ⟨hH, hT, trivial⟩']
-        else:
-            L.append('  · norm_num at hJ')
-    res = plan['residues']
-    for loc in res['locs']:
-        l, m = loc['l'], loc['m']
-        if l != res.get('given'):
-            L += [f'have mem{l} : {H} % {m} ∈ {lst(loc["rs"])} := {NS}.restrict {m}',
-                  f'  {fP} {fH} {lst(loc["rs"])} [{xv}, {yv}] (by decide)',
-                  '  (by simp only [List.length_cons, List.length_nil]; decide +kernel) eq']
-    if d > 0:
-        L += _sign(plan, H, T, xv, yv, text, fP)
-    for loc in res['locs']:
-        L += _groups(H, loc)
-    return L + _cases(plan)
-
-
-def _groups(H, loc):
-    """grp: the groups at the prime, which the kernel reads off each residue of H % m in mem.
-    omega took minutes on this step when many residues remain."""
-    l, c, m = loc['l'], loc['c'], loc['m']
-    mods = [l ** (v + c) for v, _ in loc['groups']]
-    alts = ' ∨ '.join(f'{H} % {n} = {l ** v * u}' for (v, u), n in zip(loc['groups'], mods))
-    rw = ', '.join(f'← Int.emod_emod_of_dvd {H} (by norm_num : ({n}:ℤ) ∣ {m})'
-                   for n in sorted(set(mods)) if n != m)
-    return ([f'have grp{l} : {alts} := by'] + ([f'  rw [{rw}]'] if rw else [])
-            + [f'  generalize {H} % {m} = r at mem{l} ⊢', '  revert r; decide +kernel'])
-
-
-def _series(cs, t='u'):
-    terms = [f'({c})' if i == 0 else f'({c})*{t}' if i == 1 else f'({c})*{t}^{i}'
-             for i, c in enumerate(cs) if c]
-    return '(' + (' + '.join(terms) or '0') + ')'
-
-
-def _sign(plan, H, T, xv, yv, text, fP):
-    s = plan['sign']
-    positive = f'({NS}.norm_pos (by norm_num) (by norm_num) bez)'
-    # A plan pulled back along y -> c*y completes its squares in c*y.
-    wide = yv if plan.get('along', 1) == 1 else f'(({plan["along"]})*{yv})'
-    if s['kind'] == 'quadratic':
-        hints = [f'sq_nonneg (2*{s["q"]}*{wide} + ({text(s["B"])}))']
-        if len(s['D']) == 3:
-            hints.append(f'sq_nonneg (2*{s["D"][2]}*{xv} + ({s["D"][1]}))')
-        return [f'have nonneg : 0 ≤ {H} := by nlinarith [{", ".join(hints)}]',
-                f'have pos : 0 < {H} := {NS}.left_pos iden {positive} nonneg']
-    square = f'sq_nonneg (2*{s["alpha"] ** 2}*{wide} + ({text(s["t1"])}))'
-    if s['kind'] == 'fibres':
-        # G >= 0 beyond each cut, by its nonnegative coefficients in the distance u from
-        # the cut; no integer point lies over the x between the cuts.
-        alts = [f'{xv} ≤ {s["left"]}', f'{s["right"]} ≤ {xv}'] + [f'{xv} = {x0}' for x0, _ in s['fibres']]
-        out = [f'have hT : 0 ≤ {T} := by',
-               f'  rcases (show {" ∨ ".join(alts)} by omega) with ' + ' | '.join('h' for _ in alts)]
-        for cut, op, cs, gap in ((s['left'], '-', s['below'], f'({s["left"]}) - {xv}'),
-                                 (s['right'], '+', s['above'], f'{xv} - ({s["right"]})')):
-            out += [f'  · have hG : 0 ≤ {text(s["G"])} := by',
-                    f'      obtain ⟨u, hu, rfl⟩ : ∃ u : ℤ, 0 ≤ u ∧ {xv} = ({cut}) {op} u :=',
-                    f'        ⟨{gap}, by omega, by omega⟩',
-                    f'      have e : 0 ≤ {_series(cs)} := by positivity',
-                    '      exact e.trans_eq (by ring)',
-                    f'    nlinarith [{square}, hG]']
-        for x0, p in s['fibres']:
-            out.append(f'  · exact ({NS}.off_fibre {p} {fP} ({x0}) {xv} {yv} (by decide) (by decide +kernel) h eq).elim')
-        return out + [f'have pos : 0 < {H} := {NS}.right_pos iden {positive} hT']
-    if s['kind'] == 'disc':
-        return _disc_sign(s, T, xv, yv, text, fP, square, wide) + [
-            f'have pos : 0 < {H} := {NS}.right_pos iden {positive} hT']
-    out, hints = [], [square]
-    G = s['G']
-    if G:
-        if len(G) == 1:
-            out.append(f'have hG : (0:ℤ) ≤ {G[0]} := by norm_num')
-        else:
-            out += [f'have hG : 0 ≤ {text(G)} := by',
-                    f'  rcases le_or_gt {xv} ({s["k"]}) with h | h <;>',
-                    f'    nlinarith [sq_nonneg ({xv} - ({s["k"]})), sq_nonneg ({xv} - ({s["k"]}) - 1)]']
-        hints.append('hG')
-    return out + [f'have hT : 0 ≤ {T} := by nlinarith [{", ".join(hints)}]',
-                  f'have pos : 0 < {H} := {NS}.right_pos iden {positive} hT']
-
-
-def _disc_sign(s, T, xv, yv, text, fP, square, wide):
-    """0 <= T by the square where G >= 0, and by W >= 0 where -D > 0: -D is positive beyond
-    each cut by its coefficients in the distance u from the cut, and each x between the cuts
-    has G >= 0, -D > 0 or no integer point over it."""
-    alts = [f'{xv} ≤ {s["left"]}', f'{s["right"]} ≤ {xv}'] + [f'{xv} = {x0}' for x0, _ in s['cases']]
-    out = [f'have region : 0 ≤ {text(s["G"])} ∨ 0 < {text(s["D"])} := by',
-           f'  rcases (show {" ∨ ".join(alts)} by omega) with ' + ' | '.join('h' for _ in alts)]
-    for cut, op, cs, gap in ((s['left'], '-', s['below'], f'({s["left"]}) - {xv}'),
-                             (s['right'], '+', s['above'], f'{xv} - ({s["right"]})')):
-        out += ['  · right',
-                f'    obtain ⟨u, hu, rfl⟩ : ∃ u : ℤ, 0 ≤ u ∧ {xv} = ({cut}) {op} u :=',
-                f'      ⟨{gap}, by omega, by omega⟩',
-                f'    have e : 0 < {_series(cs)} := by positivity',
-                '    exact e.trans_eq (by ring)']
-    for x0, how in s['cases']:
-        out.append({'G': '  · subst h; left; norm_num', 'D': '  · subst h; right; norm_num'}.get(
-            how, f'  · exact ({NS}.off_fibre {how} {fP} ({x0}) {xv} {yv} (by decide) (by decide +kernel) h eq).elim'))
-    K = jump.expr(s['K']) if s['K'] else '0'
-    return out + [f'have key : ({jump.expr(s["Fy"])}) ^ 2 * ({jump.expr(s["W"])}) = {text(s["D"])} := by',
-                  f'  linear_combination ({K}) * eq',
-                  f'have hT : 0 ≤ {T} := by',
-                  '  rcases region with hG | hD',
-                  f'  · linarith only [{square}, hG]',
-                  f'  · linarith only [sq_nonneg ({s["alpha"]}*{wide} + ({text(s["s"])})), {NS}.disc_nonneg key hD]']
-
-
-def _cases(plan):
-    res, d = plan['residues'], plan['d']
-    locs, k = res['locs'], res['k']
-    strip = [2] + odd_primes(d)
-
-    def leaf(pick, pad):
-        c = next(c for c in res['combos'] if c['pick'] == pick)
-        rs = lst(c['rs'])
-        if res['split']:
-            symbol = f'({NS}.splits (by norm_num) (by omega) {k} {rs} (by norm_num)'
-        else:
-            symbol = f'({NS}.symbols {k} {rs} (by decide) (by omega)'
-        return [f'{pad}obtain ⟨p, hp, hJ, hH, hT, hU, hV⟩ := {NS}.witness {c["s"]} (by omega) iden',
-                f'{pad}  {symbol}',
-                f'{pad}    (by {MEM}; omega) (by norm_num))',
-                f'{pad}exact last p hp hJ hH ({NS}.strip hp hJ hT {lst(strip)} 8 (by norm_num) (by norm_num)',
-                f'{pad}  (by norm_num)) hU hV']
-
-    def walk(i, pick, depth):
-        pad = '  ' * depth
-        if i == len(locs):
-            return leaf(pick, pad)
-        gs = locs[i]['groups']
-        if len(gs) == 1:
-            return walk(i + 1, pick + [gs[0]], depth)
-        lines = [f'{pad}rcases grp{locs[i]["l"]} with ' + ' | '.join(f'g{locs[i]["l"]}' for _ in gs)]
-        for g in gs:
-            sub = walk(i + 1, pick + [g], depth + 1)
-            lines += [pad + '· ' + sub[0][len(pad) + 2:]] + sub[1:]
-        return lines
-    return walk(0, [], 0)

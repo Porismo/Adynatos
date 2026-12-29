@@ -2,7 +2,6 @@
 from math import gcd,isqrt,comb,prod
 from pathlib import Path
 from itertools import product
-from functools import lru_cache
 import sys
 import json
 from norms import Order

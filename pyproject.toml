@@ -19,6 +19,9 @@ classifiers = [
   "Topic :: Scientific/Engineering :: Mathematics",
 ]
 
+[project.optional-dependencies]
+yaml = ["PyYAML>=6,<7"]
+
 [project.scripts]
 adynatos = "adynatos.cli:main"
 

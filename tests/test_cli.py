@@ -1,11 +1,14 @@
 """The adynatos command runs each script as a checkout would."""
 import contextlib
 import io
+import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
 import sys
 import unittest
+from unittest import mock
 
 try:
     import tomllib
@@ -14,10 +17,9 @@ except ImportError:  # Python 3.10
 
 from adynatos import cli
 
-sys.path.insert(0, str(Path(__file__).resolve().parent/'engine'))
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT/'engine'))
 from leanpipe import tool_env  # noqa: E402
-
-ROOT = Path(__file__).resolve().parent
 
 
 class CommandTests(unittest.TestCase):
@@ -40,6 +42,34 @@ class CommandTests(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
             self.assertEqual(cli.main(['nope']), 2)
 
+    def test_required_checkers(self):
+        self.assertEqual(cli.required_checkers('compile_manifest', ['circle.json']), ())
+        self.assertEqual(cli.required_checkers('check', ['a.json', 'b.json']), ())
+        self.assertEqual(cli.required_checkers('recheck', ['examples/lemmas']), ('nanoda_bin',))
+        self.assertEqual(cli.required_checkers('recheck', ['--rebuild', 'examples/lemmas']), cli.CHECKERS)
+        self.assertEqual(cli.required_checkers('catalogue', ['--replay', 'inv']), ('nanoda_bin',))
+        self.assertEqual(cli.required_checkers('catalogue', ['--build', 'inv']), cli.CHECKERS)
+        self.assertEqual(cli.required_checkers('prove', ['in.json', 'out.json']), ())
+        self.assertEqual(cli.required_checkers('prove', ['in.json', 'out.json', '--lean', 'dir']), ('lean',))
+        self.assertEqual(cli.required_checkers('prove', ['in.json', 'out.json', '--lean', 'dir', '--nanoda']),
+                         cli.CHECKERS)
+        self.assertEqual(cli.required_checkers('manifest', ['--help']), ())
+        self.assertEqual(cli.required_checkers('manifest', ['circle.json', '--out', 'p']), cli.CHECKERS)
+
+    def test_pure_python_command_does_not_warn_and_restores_state(self):
+        out, err = io.StringIO(), io.StringIO()
+        before_path, before_argv = list(sys.path), list(sys.argv)
+        with (mock.patch.dict(os.environ, {'PATH': ''}),
+              contextlib.redirect_stdout(out),
+              contextlib.redirect_stderr(err)):
+            rc = cli.main(['compile_manifest', str(ROOT/'benchmarks/circle.json')])
+        self.assertEqual(rc, 0)
+        self.assertEqual(err.getvalue(), '')
+        self.assertEqual(sys.path, before_path)
+        self.assertEqual(sys.argv, before_argv)
+        compiled = json.loads(out.getvalue())
+        self.assertIn('False', compiled['compiled'])
+
     @unittest.skipIf(tomllib is None, 'tomllib needs Python 3.11')
     def test_the_wheel_carries_every_script_and_its_data(self):
         config = tomllib.loads((ROOT/'pyproject.toml').read_text())
@@ -51,6 +81,7 @@ class CommandTests(unittest.TestCase):
         # What the scripts read from the checkout.
         self.assertLessEqual({'engine', 'lean', 'lean-toolchain', 'theorem_cases.json',
                               'benchmarks/holdout.json'}, shipped)
+        self.assertIn('yaml', config['project']['optional-dependencies'])
 
     @unittest.skipUnless(shutil.which('nanoda_bin', path=tool_env()['PATH']), 'Nanoda required')
     def test_recheck_through_the_command(self):

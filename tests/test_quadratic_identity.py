@@ -233,6 +233,37 @@ class Certificates(unittest.TestCase):
                                                identity.table().ds))
         self.assertIsNone(identity.search(F, budget=2000))
 
+    def test_bounded_factorization_and_dynamic_strip_exponent(self):
+        import quadratic_identity_emit as qi_emit
+        self.assertEqual(identity.factor(644950080), [2, 2, 2, 2, 2, 2, 3, 3, 3, 5, 17, 4391])
+        with self.assertRaises(ValueError):
+            identity.factor(1000000007 * 1000000009, rho_steps=1)
+        with self.assertRaises(ValueError):
+            identity.factor(1000000007, max_prime=1000)
+        # Oversized prime factors are declined cleanly instead of crashing discovery.
+        self.addCleanup(setattr, identity, 'MAX_PRIME', identity.MAX_PRIME)
+        identity.MAX_PRIME = 4000
+        F = curve(SWEPT)
+        self.assertIsNone(identity.certificate(F, identity.parts(F), SWEPT_H, [3]))
+        # Strip exponent tracks the valuation in each branch rather than a hardcoded 8.
+        plan = dict(d=1, residues=dict(
+            k=4, split=False,
+            locs=[dict(l=2, c=2, m=2048, rs=[512], groups=[[9, 1]])],
+            combos=[dict(pick=[[9, 1]], s=512, rs=[3])],
+        ))
+        lines = qi_emit._cases(plan)
+        self.assertTrue(any('.strip hp hJ hT [2] 9 ' in line for line in lines))
+
+    def test_solutions_cache_is_bounded(self):
+        self.addCleanup(setattr, identity, 'SOLUTIONS_CACHE', identity.SOLUTIONS_CACHE)
+        self.addCleanup(identity._SOLUTIONS.clear)
+        identity._SOLUTIONS.clear()
+        identity.SOLUTIONS_CACHE = 3
+        F = curve(PROP6)
+        for m in (2, 3, 4, 5, 6):
+            identity.solutions(F, m)
+        self.assertEqual(len(identity._SOLUTIONS), 3)
+
 
 @unittest.skipUnless(all(shutil.which(x, path=tool_env()['PATH']) for x in
                          ('lean', 'leanexport', 'nanoda_bin')), 'requires both proof checkers')

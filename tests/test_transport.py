@@ -4,7 +4,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from theorems import power_transport, search, split_norm, tool_env
+from theorems import search, tool_env
+import power_transport
+import split_norm
 
 
 class Transport(unittest.TestCase):
