@@ -6,7 +6,8 @@ import shutil
 import tempfile
 import unittest
 
-from theorems import ROOT, norm_laws, paired_forms as p
+from theorems import ROOT, norm_laws
+import paired_forms as p
 from leanpipe import certify, tool_env
 
 
@@ -68,7 +69,8 @@ class PairDiscovery(unittest.TestCase):
         with self.assertRaises(ValueError):
             norm_laws.libraries(['PrimeApplication'])
 
-    @unittest.skipUnless(shutil.which('lean',path=tool_env()['PATH']),'Lean required')
+    @unittest.skipUnless(all(shutil.which(x,path=tool_env()['PATH']) for x in
+                             ('lean','leanexport','nanoda_bin')),'Lean and Nanoda required')
     def test_false_character_fails_in_lean(self):
         # The real law reads zero. A corrupted Python predictor says one,
         # even though (0,1,0) solves the equation.

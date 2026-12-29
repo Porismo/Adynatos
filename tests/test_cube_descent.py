@@ -4,7 +4,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from theorems import cube_descent, search, tool_env
+from theorems import search, tool_env
+import cube_descent
 
 
 class CubeDescent(unittest.TestCase):

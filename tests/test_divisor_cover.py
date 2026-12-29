@@ -4,7 +4,8 @@ import shutil
 import tempfile
 import unittest
 
-from theorems import divisor_cover as cover, search, tool_env
+from theorems import search, tool_env
+import divisor_cover as cover
 
 
 class DivisorCoverSearch(unittest.TestCase):

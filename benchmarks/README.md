@@ -81,7 +81,7 @@ The [search](../engine/cube_descent.py) looks for three pure cubes with two coef
 
 The [Lean proof](../lean/CubeDescent.lean) shows $z=0$. A common prime dividing both summands also divides $z$ and can be removed. For coprime summands, reduction modulo nine gives two cases. When $3$ divides $X+Y$, use $(X^2-XY+Y^2)/3$. Otherwise $3$ divides $X-Y$ and we use $X^2-XY+Y^2$. In either case the resulting norm is a cube. Its integral parametrization gives three pairwise coprime factors. Assigning the prime power to one factor produces another solution with strictly smaller nonzero $|z|$.
 
-The conclusion needs a separate contradiction, such as $z\ne0$ in the input. [Tests](../test_cube_descent.py) include a case without that premise and the solvable coefficients 2 and 7.
+The conclusion needs a separate contradiction, such as $z\ne0$ in the input. [Tests](../tests/test_cube_descent.py) include a case without that premise and the solvable coefficients 2 and 7.
 
 ## Exhaustive arithmetic cases
 
@@ -98,7 +98,7 @@ The [six new claims](exhaustive.json) give the search integer equations without 
 
 All six equations have solutions separately modulo every integer from 2 through 74. For instance, in the fourth-power example the four signed differences are $1,-1,31,-31$. Substitution gives four cubic equations. Modulo 7 eliminates the first two, and modulo 29 eliminates the other two. Checking only one modulus on the original equation would miss this argument.
 
-The [search](../engine/exhaustive.py) tries $f=0,\pm1,\pm y$ for each other coordinate $y$. When $P(f)=c$ is a nonzero constant it computes $P(x)=(x-f)Q+c$. Every integer root has $x-f\mid c$. [Lean](../lean/Exhaustive.lean) checks the identity, both signs of every divisor and the substitutions. For definite diagonal quadratics, completing squares yields a finite interval. Leaves can use inequalities, consecutive squares, shared residues or an existing norm descent. The [regression test](../test_exhaustive.py) also combines two separate norm descents after splitting a zero product.
+The [search](../engine/exhaustive.py) tries $f=0,\pm1,\pm y$ for each other coordinate $y$. When $P(f)=c$ is a nonzero constant it computes $P(x)=(x-f)Q+c$. Every integer root has $x-f\mid c$. [Lean](../lean/Exhaustive.lean) checks the identity, both signs of every divisor and the substitutions. For definite diagonal quadratics, completing squares yields a finite interval. Leaves can use inequalities, consecutive squares, shared residues or an existing norm descent. The [regression test](../tests/test_exhaustive.py) also combines two separate norm descents after splitting a zero product.
 
 For $x^2+Bx+C=0$, one integer root $x$ gives another $z=-B-x$. If both magnitudes exceed a nonnegative integer $t$, then
 
@@ -187,7 +187,7 @@ The [norm factor search](../docs/reference.md#cooperative-search) retained all 4
 65 previous proof plans and closed the four remaining negative Pell cases.
 For $D=205,386,466,562$ the first quotient leads to a loop of 8, 12, 22
 and 18 steps respectively. These cases guided development. A
-[separate regression](../test_quotient.py) checks that the proof of
+[separate regression](../tests/test_quotient.py) checks that the proof of
 $5u^2+4=41v^2$ being impossible uses the generated lemma. Replacing 4
 with 9 admits $(u,v)=(20,7)$ and the search leaves the claim open.
 
@@ -195,7 +195,7 @@ with 9 admits $(u,v)=(20,7)$ and the search leaves the claim open.
 retained all 69 proof plans from `1d928d2` and added two proofs from table
 7.3 and three from table 7.10. Three of the five need the residue six
 modulo eight. One uses both $1-x$ and $1+x$ to cover the possible signs.
-These cases guided development. [Separate regressions](../test_norm_factor.py)
+These cases guided development. [Separate regressions](../tests/test_norm_factor.py)
 check both arguments and nearby solvable equations.
 
 Stronger residue checks retained the 74 proof plans from `e18f3d1`.
@@ -209,7 +209,7 @@ The [cubic reduction](../docs/reference.md#a-square-and-a-cube) retained all 77
 proof plans from `d08686c`. It closed $y^2+y=x^3-n$ for $n=3,4,5$ in
 table 7.3 by completing the square and excluding 13 possibilities across
 the three equations. These cases guided development. A [separate
-regression](../test_cubic.py) checks a shifted and scaled equation and
+regression](../tests/test_cubic.py) checks a shifted and scaled equation and
 its solvable control.
 
 ### Selection
@@ -226,7 +226,7 @@ The first 84 equations come from [Ashleigh Ratcliffe, *A systematic approach to 
 | [7.11, p. 400](https://arxiv.org/pdf/2404.08719v3#page=400) | 12 | 11 | 1 | All quadratic form reductions |
 | Negative Pell | 16 | 16 | 0 | First 16 qualifying discriminants after 34 |
 
-For $x^2-Dy^2=-1$ take squarefree $D>34$ with no prime factor congruent to 3 modulo 4 and an even continued fraction period for $\sqrt D$. The [period criterion](https://www.math.toronto.edu/~eknight/Pell.pdf#page=1) rules out integer solutions. [The test](../test_manifest.py) independently recomputes the selection. The example $D=34$ already occurs in the development suite. These 16 are instances of one family. The overall score measures coverage on this selection alone.
+For $x^2-Dy^2=-1$ take squarefree $D>34$ with no prime factor congruent to 3 modulo 4 and an even continued fraction period for $\sqrt D$. The [period criterion](https://www.math.toronto.edu/~eknight/Pell.pdf#page=1) rules out integer solutions. [The test](../tests/test_manifest.py) independently recomputes the selection. The example $D=34$ already occurs in the development suite. These 16 are instances of one family. The overall score measures coverage on this selection alone.
 
 ### Reproduce
 
@@ -265,7 +265,7 @@ Lean and Nanoda verified all 14 proofs. Replay checked each against the original
 
 The [Vieta search](#exhaustive-arithmetic-cases) retained all 14 proof plans from `9c29f8c` and proved impossibility for the remaining nine Markoff surfaces. The second batch now has **23 proved and 77 unknown**. The first batch remains at 80 proved. These nine examples guided the change. The table above preserves the initial transfer measurement. Coverage on the 57 additions with new sets of monomials remains at three.
 
-The new thresholds range from 8 to 26. Of 909 signed branches, 24 need modulus 23. Lean and Nanoda verified the proofs and replay matched both runs to their frozen inputs. Neither set of 100 matched controls received a proof. [Separate tests](../test_exhaustive.py) cover a threshold of seven, a quartic requiring modulus 25 and two solvable controls.
+The new thresholds range from 8 to 26. Of 909 signed branches, 24 need modulus 23. Lean and Nanoda verified the proofs and replay matched both runs to their frozen inputs. Neither set of 100 matched controls received a proof. [Separate tests](../tests/test_exhaustive.py) cover a threshold of seven, a quartic requiring modulus 25 and two solvable controls.
 
 The [cube descent](#descent-on-sums-of-cubes) retained all 23 proof plans from `8798f95` and closed the ten rational cube sums. This brings the second batch to **33 proved and 67 unknown**. Among the 57 additions with new sets of monomials, coverage rose from 3 to 13 examples and from 2 to 3 of the 28 distinct sets. All ten gains use the same set. The first batch remains at 80 proved. Lean, Nanoda and replay passed for both batches. Neither set of 100 matched controls received a proof.
 

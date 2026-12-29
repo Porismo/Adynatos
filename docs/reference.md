@@ -30,7 +30,7 @@ The compiler introduces a denial of the conclusion for `prove`. The resulting cl
 
 Names start with an ASCII letter and contain up to 24 ASCII letters, digits or underscores. Domain, predicate and logical operator names are reserved. Up to 256 names may appear. Use explicit multiplication, parentheses, `+`, `*`, `^` with a literal or given exponent from 0 to 32, and integer `-`. Natural subtraction is rejected to avoid accidental truncation. Use `= != < <= > >=`, `even(x)`, `odd(x)`, `divides(d,x)`, `prime(n)` for naturals, and `not`, `and`, `or`. Use at most 256 tokens per expression. Only this grammar reaches the Lean emitter. Indexed families, general functions, optimization and counting are unsupported.
 
-JSON uses the standard library. For YAML, install PyYAML 6 in a virtual environment and omit the Python `-S` flag. Use lowercase booleans. Tags, aliases and multiple documents are rejected.
+JSON uses the standard library. For YAML, install PyYAML 6 in a virtual environment (or install the package with `pip install 'adynatos[yaml] @ git+https://github.com/Porismo/Adynatos.git'`) and omit the Python `-S` flag. Use lowercase booleans. Tags, aliases and multiple documents are rejected.
 
 ```sh
 run=$(mktemp -d)
@@ -183,7 +183,7 @@ The discriminant can vary with $x$. For example, $1+2y+2y^2+x^2yz+z^2=0$ gives $
 
 In general the search seeks $\ell^2\Delta-ar^2=dh$. Then $d(\ell^2 e+hv^2)=(\ell u)^2-a(rv)^2$. If the odd part of $|d|$ has Jacobi symbol $-1$ for $a$, the [norm argument](../lean/NormFactor.lean) gives an odd prime dividing $d$, $\ell^2 e+hv^2$ and $rv$. It therefore divides $r\ell^2 e$. Lean checks an identity $sd+tr\ell^2e=k$ and excludes each possible prime dividing $k$.
 
-Discovery tries three variables, nonzero constant term, degree at most four and up to 24 terms. It tests primitive linear and quadratic factors with coefficients bounded by eight, constant or linear square roots with primitive coefficients bounded by four, $0<|a|\le8$ and $0<k\le65536$. It uses the same split moduli through 64, with at most 4,096 assignments per mixed table. The odd quotient may remove a single factor of two. [Tests](../test_conic.py) exercise both signs, shared primes, scaling and solvable controls.
+Discovery tries three variables, nonzero constant term, degree at most four and up to 24 terms. It tests primitive linear and quadratic factors with coefficients bounded by eight, constant or linear square roots with primitive coefficients bounded by four, $0<|a|\le8$ and $0<k\le65536$. It uses the same split moduli through 64, with at most 4,096 assignments per mixed table. The odd quotient may remove a single factor of two. [Tests](../tests/test_conic.py) exercise both signs, shared primes, scaling and solvable controls.
 
 ## Discover polynomial reductions
 
@@ -195,7 +195,7 @@ The [last fallback](../engine/divisor_cover.py) lets different divisors exclude 
 
 For $6+x^2+x^3-y^2+xyz-z^2=0$, substituting $x=-2$ and $x=2$ gives $x+2\mid(y+z)^2-2$ and $x-2\mid(y-z)^2-18$. The equation forces $x\equiv2\pmod9$, so the second congruence reduces to $(x-2)/9\mid((y-z)/3)^2-2$. Modulo 16 the possible values of $x$ are $4,5,9,12,13$. The first divisor rules out $4,9$ and the reduced second divisor rules out $5,12,13$. In each case the odd part of the absolute divisor is $3$ or $5$ modulo eight.
 
-The search keeps the conic input limits and tries up to three linear divisors or one positive quadratic. It tests residues modulo eight or 16, optionally together with nine. It allows norm factors with leading coefficient through 16, $|a|\le16$ and square congruences with $\ell r\le32$. When the signs needed by two divisors differ between their roots, the search must exclude each remaining integer there by a sum of squares. An uncovered case leaves the claim open. [Tests](../test_divisor_cover.py) include a solvable equation that preserves both congruences.
+The search keeps the conic input limits and tries up to three linear divisors or one positive quadratic. It tests residues modulo eight or 16, optionally together with nine. It allows norm factors with leading coefficient through 16, $|a|\le16$ and square congruences with $\ell r\le32$. When the signs needed by two divisors differ between their roots, the search must exclude each remaining integer there by a sum of squares. An uncovered case leaves the claim open. [Tests](../tests/test_divisor_cover.py) include a solvable equation that preserves both congruences.
 
 ## Quadratic identities on cubic curves
 
@@ -215,7 +215,7 @@ For example, $y^3+xy=x^4+x+4$ has no single identity among the first 150,000 can
 
 The search tries $H=\alpha y+\beta(x)$ with $\deg\beta\le2$ and positive semidefinite $H=qy^2+B(x)y+C(x)$ with $\deg B\le1$ and $\deg C\le2$, in order of the sum of their absolute coefficients. For each $H$ it computes the polynomial $r(x)$ and the cofactor $T_0$ with $HT_0=r$ on the curve. A prime $p$ where $r$ has a simple root rules out every $d$ for which $p$ is inert, because $\kappa r=U^2+dV^2$ has no simple root modulo such a prime. Only the $d$ that survive the odd primes below 400 go on to the exact steps: the residue classes, the form $\kappa r=U^2+dV^2$ for an integer $\kappa$, read from a split of the roots of $r$, the cofactor $T$, the sign and the swept primes. The search returns the first single identity. If none settles the curve within the budget, it returns the first pair it found.
 
-The search tries the squarefree $d\ne-1$ of either sign whose primes are at most 13. It tries 150,000 candidates $H$ of both kinds and then the linear $H$ alone up to the sum 32, which makes 441,992 candidates. Past the first 150,000 it goes on only while it holds no pair, and it returns a pair as soon as one is complete. The squarefree part of $r$ may have degree up to 12. Residue classes use moduli up to 64 for the prime 2 and up to 81 for odd primes, and swept primes are at most 5,000. The cuts for the sign, from $G$ or from the discriminant, lie within 64 of zero, at most 40 integers apart, and each empty fibre is shown modulo a prime below 200. A pair is checked modulo the smallest power of its prime that still covers every solution. These bounds limit discovery only. [Tests](../test_quadratic_identity.py) include solvable equations for which the identity of the example, the pair and a sign through the discriminant fail, and a fibre that holds an integer point.
+The search tries the squarefree $d\ne-1$ of either sign whose primes are at most 13. It tries 150,000 candidates $H$ of both kinds and then the linear $H$ alone up to the sum 32, which makes 441,992 candidates. Past the first 150,000 it goes on only while it holds no pair, and it returns a pair as soon as one is complete. The squarefree part of $r$ may have degree up to 12. Residue classes use moduli up to 64 for the prime 2 and up to 81 for odd primes, and swept primes are at most 5,000. The cuts for the sign, from $G$ or from the discriminant, lie within 64 of zero, at most 40 integers apart, and each empty fibre is shown modulo a prime below 200. A pair is checked modulo the smallest power of its prime that still covers every solution. These bounds limit discovery only. [Tests](../tests/test_quadratic_identity.py) include solvable equations for which the identity of the example, the pair and a sign through the discriminant fail, and a fibre that holds an integer point.
 
 When $c$ has degree $n>4$ the candidates $H$ stay as they are while $r$ grows: if $a$ and $b$ have low degree and $n\ge7$, $r$ has degree $n$ for a linear $H$ and $2n$ for a quadratic one. A form $U^2+dV^2$ has even degree and the squarefree part of $r$ at most 12, so the search works for $n=5$ and $n=6$ as it does for a quartic, has the linear $H$ alone for $n=8$, 10 and 12, and otherwise needs an $r$ with a repeated factor. The methods read a claim through one reader, which takes total degree at most eight, so a claim reaches this search with $n\le8$. In Python, `curve` and `search` take any $n$.
 
@@ -236,7 +236,7 @@ A reduction also has a conclusion of its own: every solution of $P$ lands in the
 
 For example, $x^4+x+4y^3+y+1=0$ becomes $Y^3+Y+2x^4+2x+2=0$ with $Y=2y$, and neither that curve nor its mirror has an identity within the budget. On the mirror, $H=Y+2x^2+2x$ with $d=3$ is the 169th candidate. Modulo 8 the curve in $Y$ has 24 classes and the solutions of the equation reach the 8 with $Y$ even. The classes of $H$ fix the symbol $-1$ on those 8 and not on the other 16, so $H$ settles the equation as written and not the curve in $Y$. The engine reads the curve in $Y$ before its mirror, and there the 186,094th candidate, $H=7Y+x^2-11x-3$ with $d=-21$, does the same on the classes that the solutions reach, so that is the step it writes. Fewer classes can also need fewer identities: $Y^3+xY=x^4+x+4$ takes two, and on the classes with $Y$ even its first, $H=Y-1$ with $d=3$, is enough.
 
-Reductions run only for a claim that has no step, and the second pass only for a claim that has no chain, so they change no proof the engine found before. They can make an unproved cubic curve slower: each image is a full search, and a scaled image is searched twice. A mirror reaches every solution of its image, so it hands nothing on. [Tests](../test_compose.py) include a solvable control for each reduction and for the second pass.
+Reductions run only for a claim that has no step, and the second pass only for a claim that has no chain, so they change no proof the engine found before. They can make an unproved cubic curve slower: each image is a full search, and a scaled image is searched twice. A mirror reaches every solution of its image, so it hands nothing on. [Tests](../tests/test_compose.py) include a solvable control for each reduction and for the second pass.
 
 ## A square and a cube
 
@@ -390,7 +390,7 @@ For integer equalities, the engine looks for a modulus from 2 through 16 for whi
 
 The first pass lets occurrences vary independently. If it finds no contradiction and a term repeats, a second pass assigns the same residue to identical terms on both sides. For example, `x^2 + x = 1` fails for both values of `x` modulo 2. The search skips moduli requiring more than 256 joint assignments. The [Lean checker](../lean/AdynatosResidues.lean) verifies that every possible assignment is covered. These checks also apply to derived equalities.
 
-The [live tests](../test_discovery.py) run both checkers when the toolchain is installed. They cover the earlier missed cases, set images, composite expressions, false claims and an invalid certificate.
+The [live tests](../tests/test_discovery.py) run both checkers when the toolchain is installed. They cover the earlier missed cases, set images, composite expressions, false claims and an invalid certificate.
 
 ## Compare proof coverage
 
@@ -441,7 +441,7 @@ lake env python3 -BS recheck.py ../Adynatos-research/counterexamples
 lake env python3 -BS catalogue.py --replay ../Adynatos-research/inventory
 ```
 
-A replay alone does not show that the export proves the statements in `audit.json`. Add `--rebuild` to compile the saved Lean sources in a fresh directory. Their export must equal the saved one byte for byte. Lean must then accept each recorded statement, written out as in `audit.json`, as proved by its root theorem. Every committed proof directory passes this check.
+A replay alone does not show that the export proves the statements in `audit.json`. Add `--rebuild` to compile the saved Lean sources in a fresh directory. Their export must equal the saved one byte for byte. Lean must then accept each recorded statement, written out as in `audit.json`, as proved by its root theorem. Every committed proof directory passes this check. **Use `--rebuild` only on trusted proof directories**, because recompilation executes Lean metaprograms in the saved sources; for manifest runs, `manifest.py verify` checks the binding without running supplied Lean code.
 
 ```sh
 lake env python3 -BS recheck.py --rebuild examples/lemmas

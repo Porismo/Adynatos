@@ -6,7 +6,8 @@ import shutil
 import tempfile
 import unittest
 
-from theorems import ROOT,quadratic_gap as gap,search,tool_env
+from theorems import ROOT, search, tool_env
+import quadratic_gap as gap
 from leanpipe import certify
 
 

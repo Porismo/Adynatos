@@ -5,7 +5,8 @@ import shutil
 import tempfile
 import unittest
 
-from theorems import ROOT, coupled, search, tool_env
+from theorems import ROOT, search, tool_env
+import coupled
 from leanpipe import certify
 import cubic_lift
 import fixed_offset

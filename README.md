@@ -51,23 +51,12 @@ One proof covers all integers $x$, $y$ and $n$, not only the circles drawn. `aga
 
 ## Install
 
-You need Git, Python 3.10 or later and [elan](https://lean-lang.org/install/). The checkout pins Lean, which includes leanexport and Nanoda. The last command fetches only the parts of mathlib used here.
+You need Git, Python 3.10 or later and [elan](https://lean-lang.org/install/). The checkout pins Lean, which includes leanexport and Nanoda. The last command fetches the pinned mathlib and its build cache.
 
 ```sh
 git clone https://github.com/Porismo/Adynatos.git
 cd Adynatos
-MATHLIB_NO_CACHE_ON_UPDATE=1 lake update
-lake exe cache get Mathlib.Data.Int.GCD Mathlib.Data.Int.ModEq \
-  Mathlib.Data.Nat.Prime.Basic Mathlib.Data.Nat.Sqrt Mathlib.FieldTheory.Finite.Basic \
-  Mathlib.Analysis.SpecialFunctions.Pow.Real Mathlib.RingTheory.Int.Basic \
-  Mathlib.NumberTheory.FLT.Three Mathlib.NumberTheory.FLT.Four \
-  Mathlib.NumberTheory.JacobiSum.Basic Mathlib.NumberTheory.MulChar.Lemmas \
-  Mathlib.Tactic.NormNum.LegendreSymbol Mathlib.Tactic.Linarith \
-  Mathlib.Tactic.LinearCombination Mathlib.Tactic.Positivity Mathlib.Tactic.Ring \
-  Mathlib.Algebra.Order.Ring.Abs Mathlib.Algebra.Order.BigOperators.Group.Finset \
-  Mathlib.Algebra.BigOperators.Ring.Finset Mathlib.LinearAlgebra.FiniteDimensional.Basic \
-  Mathlib.Algebra.Polynomial.SpecificDegree Mathlib.Combinatorics.Additive.CauchyDavenport \
-  Mathlib.NumberTheory.Padics.Hensel
+lake exe cache get
 ```
 
 To run the engine from your own Lake package instead, require Adynatos as for [the tactic](docs/reference.md#use-the-tactic-in-lean) and install the `adynatos` command:

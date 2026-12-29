@@ -64,14 +64,51 @@ def printed_root(output,name):
     return re.search(r'^theorem '+re.escape(name)+r'(?=\s*[:({\[])',output,re.M) is not None
 
 
+def _strip_comments_and_strings(source):
+    """Replace Lean line comments, nested block comments and string literals with spaces."""
+    out,i,n,depth=[],0,len(source),0
+    while i<n:
+        if depth:
+            if source.startswith('/-',i):
+                depth+=1; i+=2
+            elif source.startswith('-/',i):
+                depth-=1; i+=2
+            else:
+                if source[i]=='\n':
+                    out.append('\n')
+                i+=1
+            continue
+        if source.startswith('--',i):
+            j=source.find('\n',i)
+            if j<0:
+                break
+            out.append('\n'); i=j+1
+        elif source.startswith('/-',i):
+            depth=1; out.append(' '); i+=2
+        elif source[i]=='"':
+            out.append(' '); i+=1
+            while i<n and source[i]!='"':
+                if source[i]=='\\' and i+1<n:
+                    i+=2
+                else:
+                    if source[i]=='\n':
+                        out.append('\n')
+                    i+=1
+            if i<n:
+                i+=1
+        else:
+            out.append(source[i]); i+=1
+    return ''.join(out)
+
+
 def untrusted(source,log):
     """Return the first sign of sorry or native evaluation in a compiled module, or None."""
     # Lean warns about sorry (in backticks now, in single quotes before) but says
     # nothing about native evaluation, which is read from the code instead.
     found=re.search(r"declaration uses [`']sorry[`']|\bsorryAx\b",log)
     if found is None:
-        code=re.sub(r'--[^\n]*','',re.sub(r'/-.*?-/','',source,flags=re.S))
-        found=re.search(r'\bnative_decide\b|\bdecide\s*\+native\b|\bLean\.ofReduce(?:Bool|Nat)\b',code)
+        code=_strip_comments_and_strings(source)
+        found=re.search(r'\bnative_decide\b|\bdecide\s+(?:\+[A-Za-z0-9_]+\s+)*\+native\b|\bLean\.ofReduce(?:Bool|Nat)\b|\bLean\.trustCompiler\b',code)
     return found and found[0]
 
 

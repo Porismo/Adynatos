@@ -90,7 +90,7 @@ lake env python3 -BS recheck.py "$run/batch"
 lake env python3 -BS recheck.py --rebuild "$run/batch"
 ```
 
-Nanoda checks the saved export again without Lean and without repeating the search. `--rebuild` also recompiles the saved Lean sources. They must reproduce the export byte for byte, and Lean must prove each statement in `audit.json` from its root theorem.
+Nanoda checks the saved export again without Lean and without repeating the search. `--rebuild` also recompiles the saved Lean sources. They must reproduce the export byte for byte, and Lean must prove each statement in `audit.json` from its root theorem. **Use `--rebuild` only on trusted proof directories**, because recompilation runs Lean on the saved sources, including any metaprograms. To verify a manifest proof without running saved Lean code, use `manifest.py verify`.
 
 ## Choose a kind of search
 

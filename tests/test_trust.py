@@ -42,7 +42,13 @@ class UntrustedModules(unittest.TestCase):
                          "declaration uses 'sorry'")
         self.assertEqual(untrusted('example : 2 + 2 = 4 := by native_decide', ''), 'native_decide')
         self.assertEqual(untrusted('example : 2 + 2 = 4 := by decide +native', ''), 'decide +native')
-        self.assertIsNone(untrusted('-- not native_decide\n/- nor native_decide -/\n'
+        self.assertEqual(untrusted('example : 2 + 2 = 4 := by decide +revert +native', ''),
+                         'decide +revert +native')
+        self.assertEqual(untrusted('def s := "/-"\nexample : 2 + 2 = 4 := by native_decide\ndef t := "-/"', ''),
+                         'native_decide')
+        self.assertEqual(untrusted('example : True := by exact Lean.trustCompiler', ''), 'Lean.trustCompiler')
+        self.assertIsNone(untrusted('-- not native_decide\n/- outer /- inner -/ native_decide -/\n'
+                                    'def s := "native_decide"\n'
                                     'example : 2 + 2 = 4 := by decide +kernel', ''))
 
     @unittest.skipUnless(TOOLS, 'Lean and Nanoda required')
@@ -78,6 +84,50 @@ class RebuildBinding(unittest.TestCase):
             (folder/'inputs.json').write_text(json.dumps(cases))
             reseal(folder)
             with self.assertRaisesRegex(RuntimeError, 'different claims'):
+                recheck(folder, quiet=True)
+
+    def test_dropped_input_and_missing_round_limit_are_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = self.copy(tmp)
+            audit = json.loads((folder/'audit.json').read_text())
+            audit['results'].pop('power_mod')
+            (folder/'audit.json').write_text(json.dumps(audit))
+            reseal(folder)
+            with self.assertRaisesRegex(RuntimeError, 'different claims'):
+                recheck(folder, quiet=True)
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = self.copy(tmp)
+            audit = json.loads((folder/'audit.json').read_text())
+            audit.pop('round_limit')
+            cases = json.loads((folder/'inputs.json').read_text())
+            cases['coprime_left'] = 'True'
+            (folder/'audit.json').write_text(json.dumps(audit))
+            (folder/'inputs.json').write_text(json.dumps(cases))
+            reseal(folder)
+            with self.assertRaisesRegex(RuntimeError, 'different claims'):
+                recheck(folder, quiet=True)
+
+    def test_duplicate_root_and_unknown_theorem_are_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = self.copy(tmp)
+            audit = json.loads((folder/'audit.json').read_text())
+            dup = audit['roots'][0]
+            audit['roots'].append(dup)
+            audit['results']['extra'] = dict(audit['results']['coprime_left'])
+            cases = json.loads((folder/'inputs.json').read_text())
+            cases['extra'] = audit['results']['extra']['statement']
+            (folder/'audit.json').write_text(json.dumps(audit))
+            (folder/'inputs.json').write_text(json.dumps(cases))
+            reseal(folder)
+            with self.assertRaisesRegex(RuntimeError, 'no double-checked roots'):
+                recheck(folder, quiet=True)
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = self.copy(tmp)
+            audit = json.loads((folder/'audit.json').read_text())
+            audit['results']['power_mod']['theorem'] = audit['roots'][0]
+            (folder/'audit.json').write_text(json.dumps(audit))
+            reseal(folder)
+            with self.assertRaisesRegex(RuntimeError, 'invalid result status'):
                 recheck(folder, quiet=True)
 
     def test_a_changed_statement_is_refused(self):
