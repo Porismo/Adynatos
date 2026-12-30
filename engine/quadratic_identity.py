@@ -37,6 +37,7 @@ from curve_forms import (
     bezout,
     cofactor_T0,
     crt,
+    cubic_curve,
     curve,
     deriv,
     discriminant,
@@ -54,6 +55,7 @@ from curve_forms import (
     parts,
     peval,
     pgcd,
+    quad_curve,
     rational,
     reduce_y,
     roots,
@@ -70,6 +72,8 @@ from quadratic_divisor import negative_symbol
 from quadratic_identity_emit import MEM, NS, emit, lst
 
 BUDGET = 441992      # candidates H tried per curve
+BUDGET_DEG3 = 4000   # fast budget for degree-3 cubics
+BUDGET_QUAD = 12000  # fast budget for quadratic-in-y curves
 BOTH = 150000        # the first of them, by height, are linear and quadratic
 REACH = 32           # the rest are the linear H that follow, up to this height
 LIMIT_P = 5000       # largest prime swept in Lean
@@ -551,7 +555,8 @@ def search(F, budget=None):
     """The first single identity within the budget, or else the first pair of identities
     whose residue classes modulo one prime power together cover every solution. Past the
     first BOTH candidates the search goes on only while it has no pair."""
-    budget = BUDGET if budget is None else budget
+    n_deg = max((i for i, _ in F), default=0)
+    budget = (BUDGET_DEG3 if n_deg == 3 else BUDGET) if budget is None else budget
     abc = parts(F)
     tab = table()
     seen, pair = {}, None
@@ -679,6 +684,107 @@ def export(xv, yv, sigma, plan):
                 U=_ints(plan['U']), V=_ints(plan['V']), E=_ints(plan['E']), G=_ints(plan['G']), sign=sign)
 
 
+def _beta_pos_cert(beta):
+    """Certify `beta(x) > 0` for all integer `x` (degree 0 or 2), returning cert dict or None."""
+    if not beta:
+        return None
+    if len(beta) == 1:
+        return dict(kind='sum_pos', beta=beta, k=None) if beta[0] > 0 else None
+    if len(beta) == 3 and beta[2] > 0:
+        if beta[1] ** 2 < 4 * beta[2] * beta[0]:
+            return dict(kind='sum_pos', beta=beta, k=None)
+        k = (-beta[1]) // (2 * beta[2])
+        if peval(beta, k) > 0 and peval(beta, k + 1) > 0:
+            return dict(kind='sum_pos', beta=beta, k=k)
+    return None
+
+
+def search_quad(poly, budget=BUDGET_QUAD):
+    """Search quadratic-in-y curves `A*y^2 + B(x)*y + C(x) = 0` via `Z = 2*A*y + B(x)`
+    and conjugate linear identities `H * T0 = beta(x)^2 - alpha^2 * D(x)`."""
+    found = quad_curve(poly)
+    if not found:
+        return None
+    xv, yv, A, B, C, D, F_orig = found
+    # Build `Given` wrapper for the normalized curve `Z^2 - D(x) = 0` restricted to the
+    # exact residue classes `(x, (2*A*y + B(x)) % m)` reached by integer solutions of `F_orig`.
+    F_norm = b_add({(0, 2): 1}, b_x(scale(D, -1)))
+    kept = {}
+
+    def classes(m):
+        if m not in kept:
+            kept[m] = sorted({
+                (x, (2 * A * y + peval(B, x)) % m)
+                for x in range(m) for y in range(m)
+                if value(F_orig, x, y, m) == 0
+            })
+        return kept[m]
+
+    given = Given(F_norm)
+    given.classes = classes
+    tab = table()
+    for tried, cand in enumerate(lineup()):
+        if tried >= budget:
+            break
+        if len(cand) != 2:
+            continue
+        alpha, beta = cand
+        r = add(mul(beta, beta), scale(D, -(alpha * alpha)))
+        mask = allowed(r, tab)
+        if not mask:
+            continue
+        H_z = b_add({(0, 1): alpha}, b_x(beta))
+        ds = tab.members(mask)
+        full = {d for d in ds if residue_plan(given, H_z, d, deepest=True)}
+        if not full:
+            continue
+        for kappa, d, U, V in norm_forms(r):
+            if d not in full or kappa <= 0:
+                continue
+            sign = None
+            if d > 0:
+                sign = _beta_pos_cert(beta)
+                if sign is None:
+                    continue
+                sign = dict(sign, kappa=kappa)
+            bz = bezout(U, V)
+            if bz is None:
+                continue
+            E, G_bz, N = bz
+            try:
+                fs = factor(N, max_prime=MAX_PRIME)
+            except ValueError:
+                continue
+            primes = sorted(set(fs))
+            bad = [p for p in primes if p > 2 and negative_symbol(-d, p)]
+            if any(p > LIMIT_P for p in bad):
+                continue
+            # Pull H, T back to `(x, y)` via `Z = 2*A*y + B(x)`!
+            Z_xy = b_add({(0, 1): 2 * A}, b_x(B))
+            H_xy = b_add({k: alpha * c for k, c in Z_xy.items()}, b_x(beta))
+            T0_xy = b_add({k: -alpha * c for k, c in Z_xy.items()}, b_x(beta))
+            T_xy = {k: kappa * c for k, c in T0_xy.items()}
+            # Exact identity check: `H_xy * T_xy - (U^2 + d*V^2) == (-4*A*kappa*alpha^2) * F_orig`.
+            k_const = -4 * A * kappa * alpha * alpha
+            lhs = b_add(b_mul(H_xy, T_xy), b_add(b_x(mul(U, U)), b_x(scale(mul(V, V), d))), -1)
+            rhs = {k: k_const * c for k, c in F_orig.items()}
+            if lhs != rhs:
+                continue
+            if any(common_zero(F_orig, H_xy, T_xy, U, V, p) for p in bad):
+                continue
+            res = residue_plan(given, H_z, d)
+            if res is None:
+                continue
+            plan = dict(
+                H=H_xy, T=T_xy, k={(0, 0): k_const}, U=U, V=V, d=d, kappa=kappa,
+                E=E, G=G_bz, N=N, primes=primes,
+                exponent=max((fs.count(p) for p in primes), default=0),
+                bad=bad, sign=sign, residues=res, tried=tried + 1,
+            )
+            return export(xv, yv, 1, plan)
+    return None
+
+
 def discover(trees):
     for tree in trees:
         binders = {}
@@ -686,8 +792,11 @@ def discover(trees):
             poly = jump.read_tree(tree, binders)
         except ValueError:
             continue
-        found = curve(poly)
+        found = curve(poly) or cubic_curve(poly)
         if found and (plan := search(found[3])):
             xv, yv, sigma, _ = found
             return dict(method='quadratic_identity', poly=poly, variables=''.join(binders.values()),
                         args=list(binders), plan=export(xv, yv, sigma, plan))
+        if plan := search_quad(poly):
+            return dict(method='quadratic_identity', poly=poly, variables=''.join(binders.values()),
+                        args=list(binders), plan=plan)

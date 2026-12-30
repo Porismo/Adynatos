@@ -190,11 +190,14 @@ class Pairs(unittest.TestCase):
         self.assertIsNone(linked.search(F))
 
     def test_scope(self):
-        # A seed is a line whose norm is a quartic, so c of degree five has none. The pencils
-        # hold lines alone, so a pair with a partner of degree two in y is not found.
+        # A seed is a line whose norm is a quartic, so c of degree five has none, and the
+        # search does not read c of degree three. The pencils hold lines alone, so a pair with
+        # a partner of degree two in y is not found.
         quintic = curve({'aaaaa': 1, 'ab': 1, 'bbb': 1, 'bb': 1, '': -3})
         self.assertEqual(list(linked.seeds(linked.parts(quintic))), [])
         self.assertIsNone(linked.search(quintic))
+        cubic = {'aaa': 1, 'ab': 1, 'bbb': 1, 'bb': 1, '': -3}
+        self.assertIsNone(linked.discover([compose.tree(cubic, {'a': 0, 'b': 1})]))
 
     def test_seed_squares(self):
         F = curve(LINKED)
@@ -303,7 +306,7 @@ class LastResort(unittest.TestCase):
         self.assertIn('import Steps\n', text)
         self.assertNotIn('namespace Adynatos.Residues', text)
 
-    def propose(self, first=None, chain=None, pulled=None, last=None):
+    def propose(self, first=None, chain=None, pulled=None, context=None, last=None):
         """What `propose` asks, in order, when each stage answers as given."""
         asked = []
         fake = types.SimpleNamespace(module=types.SimpleNamespace(emit=lambda *a: ('False', 'trivial')))
@@ -315,7 +318,7 @@ class LastResort(unittest.TestCase):
             return ask
         step = dict(method='jump', poly={}, variables='ab', plan={})
         seeds = {name: dict(step) if given else None for name, given in
-                 (('first', first), ('chain', chain), ('pulled', pulled), ('last', last))}
+                 (('first', first), ('chain', chain), ('pulled', pulled), ('context', context), ('last', last))}
         if chain:
             seeds['chain'] = dict(method='compose', poly={}, variables='ab',
                                   plan=dict(seed=dict(step), steps=[]))
@@ -324,19 +327,23 @@ class LastResort(unittest.TestCase):
                 registry, first=stage('first', seeds['first'], True), last=stage('last', seeds['last'], True),
                 BY_NAME={'jump': fake}), mock.patch.multiple(
                 compose, discover=stage('chain', seeds['chain'], False),
-                pulled=stage('pulled', seeds['pulled'], False), emit=fake.module.emit):
+                pulled=stage('pulled', seeds['pulled'], False),
+                discover_context=stage('context', seeds['context'], False), emit=fake.module.emit):
             found = theorems.propose({'k': 'claim'}, Path(tmp), lambda mod: lines if mod == 'Equations' else '',
                                      'import Probe\n')
         return asked, bool(found)
 
     def test_asked_last(self):
-        # The methods of last resort are asked only when no method, no chain of reductions and
-        # no scaled image has a step, so they change no proof the engine has.
-        self.assertEqual(self.propose(first=True), (['first'], True))
-        self.assertEqual(self.propose(chain=True), (['first', 'chain'], True))
-        self.assertEqual(self.propose(pulled=True), (['first', 'chain', 'pulled'], True))
-        self.assertEqual(self.propose(last=True), (['first', 'chain', 'pulled', 'last'], True))
-        self.assertEqual(self.propose(), (['first', 'chain', 'pulled', 'last'], False))
+        # The methods of last resort are asked only when no method, no chain of reductions, no
+        # scaled image and no split of the context has a step, so they change no proof the
+        # engine has.
+        stages = ['first', 'chain', 'pulled', 'context', 'last']
+        self.assertEqual(self.propose(first=True), (stages[:1], True))
+        self.assertEqual(self.propose(chain=True), (stages[:2], True))
+        self.assertEqual(self.propose(pulled=True), (stages[:3], True))
+        self.assertEqual(self.propose(context=True), (stages[:4], True))
+        self.assertEqual(self.propose(last=True), (stages, True))
+        self.assertEqual(self.propose(), (stages, False))
 
     def test_proposed(self):
         # The engine's own stages on the curve, with the identity search cut short: the step

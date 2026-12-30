@@ -100,9 +100,12 @@ Nanoda checks the saved export again without Lean and without repeating the sear
 | A finite set of cases that covers every witness | [Exhaustive refutation](https://github.com/Porismo/Adynatos-research/blob/main/research/refutation/README.md), which also handles graph coloring, orthogonal frames and signed integer equations |
 | A polynomial equation in integers | [Polynomial reductions](https://github.com/Porismo/Adynatos-research/blob/main/research/reductions/README.md), which find a reduction from the coefficients and hand open cases back to the search |
 | A divisibility and a square with the same unknown | [Coupled obstructions](https://github.com/Porismo/Adynatos-research/blob/main/research/coupled/README.md) |
-| A curve $y^3+a(x)y^2+b(x)y+c(x)=0$ with $c$ of degree four or more, four to eight through a claim | [Quadratic identities](reference.md#quadratic-identities-on-cubic-curves), found from the equation alone |
-| A curve that takes that form after $y\mapsto-y$ or $Y=by$ | [A reduction](reference.md#composing-reductions-with-methods), which the engine finds and Lean checks |
-| A curve of that form with $c$ of degree four that no identity settles | [A linked pair of identities](reference.md#linked-pairs-of-quadratic-identities) and the product formula for the Hilbert symbol, tried last |
+| A curve $y^3+a(x)y^2+b(x)y+c(x)=0$ (degree $\ge 3$) or $Ay^2+B(x)y+C(x)=0$ | [Quadratic identities](reference.md#quadratic-identities-on-cubic-curves), found from the equation alone |
+| A curve $y^3+a(x)y^2+b(x)y+c(x)=0$ with $c$ of degree four that no identity settles | [A linked pair of identities](reference.md#linked-pairs-of-quadratic-identities) and the product formula for the Hilbert symbol, tried last |
+| A system of linear inequalities, SOS quadratics/quartics or multivariate polynomial equations | [Algebraic & ILP certificates](reference.md#algebraic-ilp-and-lrat-certificates) (Farkas, Chvátal–Gomory, LDLᵀ SOS and Buchberger Nullstellensatz) |
+| A finite SAT, CSP, graph-coloring, pigeonhole or bounded-integer problem | [Kernel-checked LRAT](reference.md#algebraic-ilp-and-lrat-certificates) via `engine/lrat.py` or `theorems.py` |
+| A quartic $A(x^4 - y^4) = Bz^4$ ($xyz \ne 0$) or cubic/quartic reciprocity curve | [Certified 2-descent and higher reciprocity](reference.md#certified-2-descent-and-higher-reciprocity) |
+| A curve that takes that form after $y\mapsto-y$, $Y=by$, elimination, shear or finite case splits | [Full-context AND/OR composition](reference.md#composing-reductions-with-methods), which the engine finds and Lean checks |
 | A quadratic or cubic norm form | [Norm descents](https://github.com/Porismo/Adynatos-research/blob/main/research/known_cubics/arguments.md) and [paired norm search](https://github.com/Porismo/Adynatos-research/blob/main/research/known_cubics/transfer.md) |
 | An equation with descent beyond quadratics | [Forced substitutions](../benchmarks/README.md#integral-descent-by-substitution) |
 

@@ -27,9 +27,9 @@ DOUBLED = {'aaa': 2, 'a': -1, 'bbbb': -1, '': 4}
 QUADRUPLED = {'aaaa': 1, 'a': 1, 'bbb': 4, 'b': 1, '': 1}
 ORDER = ('jump', 'dilation', 'quotient', 'exhaustive', 'forced', 'square_tail', 'power_gap',
          'quadratic_divisor', 'norm_factor', 'power_cover', 'quadratic_gap', 'root_obstruction',
-         'cubic', 'integrality', 'cube_descent', 'power_transport', 'split_norm', 'pure_order',
-         'product_rules', 'conic', 'reductions', 'eliminate', 'divisor_cover', 'coupled',
-         'paired_forms', 'quadratic_identity')
+         'cubic', 'integrality', 'cube_descent', 'power_transport', 'split_norm', 'reciprocity',
+         'pure_order', 'product_rules', 'conic', 'reductions', 'eliminate', 'divisor_cover',
+         'coupled', 'paired_forms', 'descent2', 'algebraic_cert', 'lrat', 'quadratic_identity')
 
 
 def record(poly, letters='ab'):
@@ -329,6 +329,40 @@ class LiveComposition(unittest.TestCase):
         self.assertEqual(len(rows['tripled_excluded']['seed']['plan']['sign']['cases']), 3)
         single = rows['doubled_pair']['seed']['plan']
         self.assertEqual((single.get('cover'), single['sign']['kind'], single['along'], single['tried']), (None, 'disc', 2, 5))
+
+    def test_andor_full_context_transforms_and_splits(self):
+        cases = {
+            # Product split + inequality (x - 1 = 0 dies by x >= 2; x^2 + y^2 - 3 = 0 dies by LRAT/SOS box).
+            'prod_ineq': '∀ x y : ℤ, (x - 1) * (x^2 + y^2 - 3) = 0 → x ≥ 2 → False',
+            'prod_ineq_ctrl': '∀ x y : ℤ, (x - 1) * (x^2 + y^2 - 5) = 0 → x ≥ 2 → False',
+            # Divisor split on x * y = 6 combined with x^2 + y^2 = 15 (no divisor pair has sum of squares 15).
+            'div_split': '∀ x y : ℤ, x * y = 6 → x^2 + y^2 = 15 → False',
+            'div_split_ctrl': '∀ x y : ℤ, x * y = 6 → x^2 + y^2 = 13 → False',
+            # Elimination + translation + Diophantine leaf: z = x + 3 and (z - 3)^2 + y^2 + 1 = 0
+            # or nonlinear elimination z = x^2 + 1 and z + y^2 = 0.
+            'elim_sos': '∀ x y z : ℤ, z = x^2 + 1 → z + y^2 = 0 → False',
+            'elim_sos_ctrl': '∀ x y z : ℤ, z = x^2 - 1 → z + y^2 = 0 → False',
+            # Unimodular shear / translation on (x + y)^2 + y^2 = 3 (no small-mod 2..3? Wait: mod 4 ok? No 3 mod 4! Use = 7? 7 mod 4! Use (x+y)^2 + 2*y^2 = 5 -> |x+y|<=2, |y|<=1, solvable mod 2,3,4,5? No, x+y=1,y=1 gives 3; =7 gives no sol!).
+            'shear_lrat': '∀ x y : ℤ, (x + y)^2 + 2*y^2 = 7 → False',
+            'shear_lrat_ctrl': '∀ x y : ℤ, (x + y)^2 + 2*y^2 = 6 → False',
+            # Explicit disjunction split + mixed equation.
+            'disj_split': '∀ x y : ℤ, (x = 1 ∨ x = 2) → x^2 + y^2 = 3 → False',
+            'disj_split_ctrl': '∀ x y : ℤ, (x = 1 ∨ x = 2) → x^2 + y^2 = 5 → False',
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            report = search(cases, 3, Path(tmp) / 'proofs')
+        self.assertEqual((report['lean'], report['nanoda']), ('PASS', 'PASS'))
+        rows = report['results']
+        self.assertEqual(
+            {k: r['status'] for k, r in rows.items()},
+            {
+                'prod_ineq': 'PROVED', 'prod_ineq_ctrl': 'UNKNOWN',
+                'div_split': 'PROVED', 'div_split_ctrl': 'UNKNOWN',
+                'elim_sos': 'PROVED', 'elim_sos_ctrl': 'UNKNOWN',
+                'shear_lrat': 'PROVED', 'shear_lrat_ctrl': 'UNKNOWN',
+                'disj_split': 'PROVED', 'disj_split_ctrl': 'UNKNOWN',
+            },
+        )
 
 
 if __name__ == '__main__':

@@ -401,3 +401,29 @@ class IdentityProofs(unittest.TestCase):
         self.assertEqual((plan['d'], plan['tried'], plan['bad']), (-2, 193, [3]))
         for key in ('quintic_control', 'sextic_control', 'octic_control', 'octic_disc_control'):
             self.assertNotEqual(results[key]['status'], 'PROVED')
+
+    def test_cubic_and_quadratic_in_y_curves(self):
+        cases = {
+            # Last remaining Table 7.3 curve (quadratic in y -> Z = 2y - x, sum_pos).
+            't73_r3c3': '∀ x y : ℤ, y^2 - x*y = x^3 - 3 → False',
+            't73_r3c3_ctrl': '∀ x y : ℤ, y^2 - x*y = x^3 → False',
+            # Table 7.5 curves: quadratic-in-y (t75_r3c3) and degree-3 cubic (t75_r4c1).
+            't75_r3c3': '∀ x y : ℤ, x^4 - 2*y^2 + x - 4 = 0 → False',
+            't75_r3c3_ctrl': '∀ x y : ℤ, x^4 - 2*y^2 + x = 0 → False',
+            't75_r4c1': '∀ x y : ℤ, x^3 + x^2*y + y^3 - x + y + 1 = 0 → False',
+            't75_r4c1_ctrl': '∀ x y : ℤ, x^3 + x^2*y + y^3 - x + y = 0 → False',
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            report = search(cases, 3, Path(tmp) / 'proofs')
+        self.assertEqual((report['lean'], report['nanoda']), ('PASS', 'PASS'))
+        rows = report['results']
+        self.assertEqual(
+            {k: r['status'] for k, r in rows.items()},
+            {
+                't73_r3c3': 'PROVED', 't73_r3c3_ctrl': 'UNKNOWN',
+                't75_r3c3': 'PROVED', 't75_r3c3_ctrl': 'UNKNOWN',
+                't75_r4c1': 'PROVED', 't75_r4c1_ctrl': 'UNKNOWN',
+            },
+        )
+        for k in ('t73_r3c3', 't75_r3c3', 't75_r4c1'):
+            self.assertEqual(rows[k]['seed']['method'], 'quadratic_identity')

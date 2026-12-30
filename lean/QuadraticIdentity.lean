@@ -179,6 +179,13 @@ theorem right_pos {H T R : ℤ} (h : H * T = R) (hR : 0 < R) (hT : 0 ≤ T) : 0 
   · exact hH
   · nlinarith [mul_nonpos_of_nonpos_of_nonneg hH hT]
 
+/-- A positive product with a nonnegative sum forces both factors positive. -/
+theorem sum_pos {H T R : ℤ} (h : H * T = R) (hR : 0 < R) (hs : 0 ≤ H + T) : 0 < H := by
+  rcases lt_or_ge 0 H with hH | hH
+  · exact hH
+  · have hT : 0 ≤ T := by linarith
+    nlinarith [mul_nonpos_of_nonpos_of_nonneg hH hT]
+
 /-- S^2 * W = D with D > 0 forces W ≥ 0. On a curve y^3 + a y^2 + b y + c = 0, F_y^2 * W = -Δ(x)
     for W = 3y^2 + 2ay + 4b - a^2, so W ≥ 0 wherever the discriminant Δ is negative. -/
 theorem disc_nonneg {S W D : ℤ} (h : S ^ 2 * W = D) (hD : 0 < D) : 0 ≤ W := by

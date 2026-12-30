@@ -20,10 +20,12 @@ no chain of reductions and no scaled image. It therefore changes no proof the en
 from dataclasses import dataclass
 from typing import Callable, Optional
 
+import algebraic_cert
 import conic
 import coupled
 import cube_descent
 import cubic
+import descent2
 import dilation
 import divisor_cover
 import eliminate
@@ -32,6 +34,7 @@ import forced
 import integrality
 import jump
 import linked_identity
+import lrat
 import norm_factor
 import paired_forms
 import power_cover
@@ -43,6 +46,7 @@ import quadratic_divisor
 import quadratic_gap
 import quadratic_identity
 import quotient
+import reciprocity
 import reductions
 import root_obstruction
 import split_norm
@@ -53,13 +57,15 @@ import square_tail
 class Method:
     name: str
     module: object
-    reads: str = ''                    # beyond the polynomials: 'trace', 'divides' or 'laws'
+    reads: str = ''                    # beyond the polynomials: 'trace', 'divides', 'laws' or 'record'
     view: Optional[Callable] = None    # polynomial -> what the search reads of it, or None
     key: Optional[Callable] = None     # reading -> a name shared by searches that are alike
     given: Optional[Callable] = None   # (polynomial, image, substitution, multiplier) -> plan for the polynomial
 
     def find(self, record, traces=None, laws=None):
         """The seed of this method for one record, or None."""
+        if self.reads == 'record':
+            return self.module.discover(record)
         polynomials = record['polynomials']
         if self.reads == 'trace':
             trace = []
@@ -92,6 +98,7 @@ METHODS = (
     Method('cube_descent', cube_descent),
     Method('power_transport', power_transport),
     Method('split_norm', split_norm),
+    Method('reciprocity', reciprocity),
     Method('pure_order', pure_order),
     Method('product_rules', product_rules),
     Method('conic', conic),
@@ -100,6 +107,9 @@ METHODS = (
     Method('divisor_cover', divisor_cover),
     Method('coupled', coupled),
     Method('paired_forms', paired_forms, 'laws'),
+    Method('descent2', descent2, 'record'),
+    Method('algebraic_cert', algebraic_cert, 'record'),
+    Method('lrat', lrat, 'record'),
     Method('quadratic_identity', quadratic_identity,
            view=quadratic_identity.curve, key=lambda found: quadratic_identity.search_key(found[3]),
            given=quadratic_identity.pulled),
