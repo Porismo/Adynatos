@@ -22,7 +22,7 @@ from recheck import recheck, source_order
 from leanpipe import checked_cmd, tool, tool_env, write_json, publish, replay, require
 
 MODULES = ['AdynatosCatalogue','AdynatosResidues','AdynatosForward','AdynatosRules','Probe']
-RESIDUE_MODULES = {'Dilation','Exhaustive','QuadraticDivisor','NormFactor','QuadraticIdentity'}
+RESIDUE_MODULES = {'Dilation','Exhaustive','QuadraticDivisor','NormFactor','QuadraticIdentity','LinkedIdentity'}
 OPTIONS = 'set_option maxHeartbeats 0\nset_option maxRecDepth 8192\n'
 CACHE_VERSION = 'v1'
 
@@ -171,8 +171,10 @@ def _steps_modules(seeds):
         methods.add('quadratic_divisor')
     if 'quadratic_divisor' in methods:
         modules.append('QuadraticDivisor')
-    if 'quadratic_identity' in methods:
+    if methods & {'quadratic_identity','linked_identity'}:
         modules.append('QuadraticIdentity')
+    if 'linked_identity' in methods:
+        modules.extend(['HilbertSymbol','LinkedIdentity'])
     if 'quadratic_gap' in methods:
         modules.append('QuadraticGap')
     if 'root_obstruction' in methods:
@@ -217,6 +219,12 @@ def propose(cases, src, compile_one, imports):
                 seed = compose.pulled(rec['polynomials'], registry.TYPED)
                 if seed:
                     steps = [(seed, registry.BY_NAME[seed['method']].module)]
+                else:
+                    # Nothing closes: the methods that come last, so that they change no
+                    # proof the engine has.
+                    method, seed = registry.last(rec, traces, norm_laws.LAWS)
+                    if seed:
+                        steps = [(seed, method.module)]
         for step, module in steps:
             prop, proof = module.emit(step['poly'], step['variables'], step['plan'])
             if prop not in definitions:

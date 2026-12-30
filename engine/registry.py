@@ -13,6 +13,9 @@ compose.py are aimed at these types.
 A reduction also knows something about the solutions of its image: they lie on the
 sublattice the substitution reaches. A method that states `given` takes the image with
 that substitution and returns a plan for the polynomial before the reduction.
+
+A method in LAST is tried only on a claim that nothing else settles: no method in METHODS,
+no chain of reductions and no scaled image. It therefore changes no proof the engine has.
 """
 from dataclasses import dataclass
 from typing import Callable, Optional
@@ -28,6 +31,7 @@ import exhaustive
 import forced
 import integrality
 import jump
+import linked_identity
 import norm_factor
 import paired_forms
 import power_cover
@@ -100,7 +104,10 @@ METHODS = (
            view=quadratic_identity.curve, key=lambda found: quadratic_identity.search_key(found[3]),
            given=quadratic_identity.pulled),
 )
-BY_NAME = {method.name: method for method in METHODS}
+LAST = (
+    Method('linked_identity', linked_identity),
+)
+BY_NAME = {method.name: method for method in METHODS + LAST}
 TYPED = tuple(method for method in METHODS if method.view)
 
 
@@ -118,4 +125,13 @@ def first(record, traces, laws):
             if full:
                 return BY_NAME['power_cover'], full
         return method, seed
+    return None, None
+
+
+def last(record, traces, laws):
+    """The first method of last resort with a seed for this record, and the seed."""
+    for method in LAST:
+        seed = method.find(record, traces, laws)
+        if seed is not None:
+            return method, seed
     return None, None
