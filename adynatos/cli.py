@@ -31,6 +31,7 @@ COMMANDS = {
     'family_cover': ('engine/family_cover.py', [], 'audit unions of quadratic families'),
     'root_spacing': ('engine/root_spacing.py', [], 'separate clustered integral roots'),
     'finite_rules': ('engine/finite_rules.py', [], 'check local constraints over a finite alphabet'),
+    'lrat': ('engine/lrat.py', [], 'certify SAT, CSP and graph-coloring refutations via LRAT'),
 }
 CHECKERS = ('lean', 'leanexport', 'nanoda_bin')
 
@@ -41,6 +42,8 @@ def required_checkers(name, args):
         return ()
     if name in ('compile_manifest', 'check'):
         return ()
+    if name == 'lrat':
+        return () if '--no-lean' in args else CHECKERS
     if name == 'recheck':
         return CHECKERS if '--rebuild' in args else ('nanoda_bin',)
     if name == 'catalogue':

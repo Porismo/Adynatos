@@ -21,8 +21,19 @@ AXIOMS=['propext','Classical.choice','Quot.sound']
 LIB=['Reduction','Sieve','Zero','Orbit','Chunks','SquareCube','Rules','Gap','Spread','FactorRule','Balance','Allocation']
 
 
+def _json_safe(x):
+    if isinstance(x, dict):
+        return {
+            (k if isinstance(k, (str, int, float, bool)) or k is None else str(k)): _json_safe(v)
+            for k, v in x.items()
+        }
+    if isinstance(x, (list, tuple)):
+        return [_json_safe(v) for v in x]
+    return x
+
+
 def write_json(path,x):
-    path.write_text(json.dumps(x,indent=2,ensure_ascii=False)+'\n')
+    path.write_text(json.dumps(_json_safe(x),indent=2,ensure_ascii=False)+'\n')
 
 
 def require(ok,why):

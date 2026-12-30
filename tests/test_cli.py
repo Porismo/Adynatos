@@ -55,6 +55,8 @@ class CommandTests(unittest.TestCase):
                          cli.CHECKERS)
         self.assertEqual(cli.required_checkers('manifest', ['--help']), ())
         self.assertEqual(cli.required_checkers('manifest', ['circle.json', '--out', 'p']), cli.CHECKERS)
+        self.assertEqual(cli.required_checkers('lrat', ['--cases', 'c.json', '--out', 'o', '--no-lean']), ())
+        self.assertEqual(cli.required_checkers('lrat', ['--cases', 'c.json', '--out', 'o']), cli.CHECKERS)
 
     def test_pure_python_command_does_not_warn_and_restores_state(self):
         out, err = io.StringIO(), io.StringIO()

@@ -1,31 +1,36 @@
-"""Reductions between polynomial equations, and the search that chains them to a method.
+"""Reductions between polynomial equations, and full-context AND/OR search.
 
-A reduction takes an equation P = 0 in integer unknowns and gives an equation Q = 0 with a
-substitution s and a nonzero integer c such that Q(s(v)) = c*P(v) as polynomials. A
-solution v of P then gives the solution s(v) of Q, so a step that refutes Q refutes P.
-Lean checks that identity with `linear_combination`.
-
-The search is driven by what the methods say they read (registry.py). A typed method
-searches an image when it takes the image and has not searched an equation with the same
-key. So a reduction is used exactly where it hands a method an equation of its type that
-the method has not seen. Scaling y -> b*y makes a*y^n + ... monic, and is tried only on
-an equation that no typed method reads. The mirror y -> -y turns one search into another
-when the method is not symmetric in y.
-
-A reduction also has a conclusion of its own: every solution of P lands in the image of
-s. After a scaling that is a sublattice, so Q can have solutions, and residue classes,
-that no solution of P reaches. When no chain closes, the search runs once more and hands
-each scaled image to the methods that state `given`, with the substitution. Such a method
-reads only the classes that s reaches and returns a step for P itself.
+Two layers live in this module:
+  1. Single-equation scaling/mirror chain search (`discover`, `pulled`, `emit`) aimed at
+     typed curve methods (`quadratic_identity`, etc.).
+  2. Full-context AND/OR solver (`discover_context`, `solve_context`, `emit_context`) over
+     arbitrary-variable, arbitrary-degree sparse integer polynomials (`engine/poly.py`),
+     reading equations, inequalities, disequalities, and finite disjunctions from `Probe.lean`.
+     OR-transforms (`eliminate_linear`, `translate`, `shear`) and AND-splits (`split_disjunction`,
+     `split_product_zero`, `split_divisor_const`, `split_interval`, `split_sign`, `split_residue`)
+     compose multiplicatively with every leaf closer (`algebraic_cert`, `lrat`, small-modulus
+     checks, and single-equation Diophantine methods from `registry`).
 """
+from itertools import product
 import math
 
+import algebraic_cert
 import exhaustive
 import jump
+import lrat
+import poly as sp
 
 DEPTH = 2          # reductions in one chain
 LIMIT = 10 ** 6    # largest leading coefficient that is scaled away
+ANDOR_DEPTH = 3
+ANDOR_NODES = 48
+MAX_DIVISOR_CONST = 48
+MAX_INTERVAL_SPLIT = 9
 
+
+# ---------------------------------------------------------------------------
+# Layer 1: Original scaling/mirror chain reductions (preserved intact)
+# ---------------------------------------------------------------------------
 
 def mirror(poly, v):
     """Q(v) = P(-v)."""
@@ -218,15 +223,1074 @@ def pulled(trees, typed, depth=DEPTH):
     return None
 
 
+def _collect_andor_leaves(node, out):
+    kind = node.get('kind')
+    if kind == 'registry_leaf':
+        out.append(node['seed'])
+    elif kind == 'algebraic_leaf':
+        out.append(dict(method='algebraic_cert', plan=node['plan']))
+    elif kind == 'lrat_leaf':
+        out.append(dict(method='lrat', plan=node['plan']))
+    elif kind in ('eliminate', 'translate', 'shear'):
+        _collect_andor_leaves(node['child'], out)
+    elif kind in ('split_disj', 'split_product', 'split_divisor', 'split_sign',
+                  'split_interval', 'split_residue'):
+        for ch in node['children']:
+            _collect_andor_leaves(ch['child'], out)
+
+
 def leaves(seed):
-    """The seeds whose Lean modules a seed needs: itself, or the one a composed step applies."""
-    return [seed['plan']['seed']] if seed.get('method') == 'compose' else [seed]
+    """The seeds whose Lean modules a seed needs."""
+    if seed.get('method') == 'compose':
+        return [seed['plan']['seed']]
+    if seed.get('method') == 'compose_andor':
+        out = [dict(method='algebraic_cert')]
+        _collect_andor_leaves(seed['plan']['tree'], out)
+        return out
+    return [seed]
 
 
 def emit(poly, variables, plan):
     """The multiplier times the equation is the image equation at the substituted arguments."""
+    if plan.get('andor'):
+        return emit_context(plan)
     inner = plan['seed']
     arguments = ' '.join(f'({jump.expr(p)})' for p in plan['arguments'])
     proof = (f'intro {" ".join(variables)} eq\n'
              f'exact {inner["name"]} {arguments} (by linear_combination ({plan["multiplier"]}) * eq)')
     return statement(poly, variables), proof
+
+
+# ---------------------------------------------------------------------------
+# Layer 2: Full-context AND/OR solver over arbitrary-var/degree sparse polys
+# ---------------------------------------------------------------------------
+
+def _parse_ctx(record):
+    """Build a full-context state dict from a `Probe.lean` record."""
+    eqs = []
+    for t in record.get('polynomials', ()):
+        try:
+            eqs.append(sp.from_tree(t))
+        except ValueError:
+            continue
+    ineqs = []
+    for item in record.get('inequalities', ()):
+        try:
+            p = sp.from_tree(item['poly'])
+        except ValueError:
+            continue
+        if item.get('strict'):
+            p = sp.sub(p, sp.const(1))
+        ineqs.append(p)
+    diseqs = []
+    for item in record.get('disequalities', ()):
+        try:
+            diseqs.append(sp.from_tree(item['poly']))
+        except ValueError:
+            continue
+    disjs = []
+    for item in record.get('disjunctions', ()):
+        vals = sorted(set(item['values']))
+        disjs.append(dict(var=item['var'], values=vals))
+    vars_list = sorted({
+        *(v for p in eqs + ineqs + diseqs for v in sp.variables(p)),
+        *(d['var'] for d in disjs),
+    })
+    return dict(vars=vars_list, eqs=eqs, ineqs=ineqs, diseqs=diseqs, disjs=disjs)
+
+
+def _sub_ctx(ctx, subs, drop_vars=(), drop_eq_idx=None, extra_eqs=(), extra_ineqs=(),
+             drop_disj_idx=None):
+    """Apply variable substitution `subs` and return a fresh normalized context."""
+    eqs = []
+    eq_src = []
+    for i, e in enumerate(ctx['eqs']):
+        if i == drop_eq_idx:
+            continue
+        ne = sp.substitute(e, subs) if subs else dict(e)
+        if ne:
+            eqs.append(ne)
+            eq_src.append(i)
+    for e in extra_eqs:
+        if e:
+            eqs.append(e)
+            eq_src.append(-1)
+
+    ineqs = []
+    ineq_src = []
+    for j, g in enumerate(ctx['ineqs']):
+        ng = sp.substitute(g, subs) if subs else dict(g)
+        ineqs.append(ng)
+        ineq_src.append(j)
+    for g in extra_ineqs:
+        ineqs.append(g)
+        ineq_src.append(-1)
+
+    diseqs = []
+    diseq_src = []
+    for k, d in enumerate(ctx['diseqs']):
+        nd = sp.substitute(d, subs) if subs else dict(d)
+        diseqs.append(nd)
+        diseq_src.append(k)
+
+    disjs = []
+    for idx, dj in enumerate(ctx['disjs']):
+        if idx == drop_disj_idx or dj['var'] in drop_vars or dj['var'] in subs:
+            continue
+        disjs.append(dj)
+
+    drop_set = set(drop_vars)
+    used_vars = sorted({
+        *(v for v in ctx['vars'] if v not in drop_set),
+        *(v for p in eqs + ineqs + diseqs for v in sp.variables(p)),
+        *(d['var'] for d in disjs),
+    })
+    return dict(vars=used_vars, eqs=eqs, ineqs=ineqs, diseqs=diseqs, disjs=disjs,
+                eq_src=eq_src, ineq_src=ineq_src, diseq_src=diseq_src)
+
+
+def _try_leaf(ctx, methods, depth, *, allow_direct=True):
+    """Try every leaf closer on `ctx`. Returns a leaf proof node or None."""
+    # 1. Constant contradictions.
+    for i, e in enumerate(ctx['eqs']):
+        if sp.degree(e) == 0 and e:
+            return dict(kind='const_eq', idx=i, val=e[()])
+    for j, g in enumerate(ctx['ineqs']):
+        if sp.degree(g) == 0 and g.get((), 0) < 0:
+            return dict(kind='const_ineq', idx=j, val=g[()])
+    for k, d in enumerate(ctx['diseqs']):
+        if not d:
+            return dict(kind='const_diseq', idx=k)
+    for idx, dj in enumerate(ctx['disjs']):
+        if not dj['values']:
+            return dict(kind='const_disj', idx=idx)
+
+    # 2. Small-modulus obstruction on any single equation with <= 3 variables.
+    for i, e in enumerate(ctx['eqs']):
+        vs = sp.variables(e)
+        if not 1 <= len(vs) <= 3:
+            continue
+        for mod in (2, 3, 4, 5, 7, 8, 9):
+            if mod ** len(vs) > 729:
+                continue
+            has_sol = False
+            for tup in product(range(mod), repeat=len(vs)):
+                if sp.eval_mod(e, dict(zip(vs, tup)), mod) == 0:
+                    has_sol = True
+                    break
+            if not has_sol:
+                return dict(kind='mod_eq', idx=i, mod=mod, vars=vs, poly=e)
+
+    # 3. Algebraic certificate engine (Farkas/CG/B&B ILP, SOS/Positivstellensatz, Nullstellensatz).
+    if allow_direct or depth > 0:
+        plan = algebraic_cert.prove_ilp(ctx['vars'], ctx['eqs'], ctx['ineqs'])
+        if plan is None:
+            plan = algebraic_cert.prove_sos(ctx['vars'], ctx['eqs'], ctx['ineqs'])
+        if plan is None:
+            plan = algebraic_cert.prove_nullstellensatz(ctx['eqs'])
+        if plan is not None:
+            return dict(kind='algebraic_leaf', plan=dict(plan, vars_list=list(ctx['vars']),
+                                                         eqs=list(ctx['eqs']), ineqs=list(ctx['ineqs'])))
+
+        # 4. Bounded-integer LRAT SAT refutation.
+        lp = lrat.discover_bounded(ctx['vars'], ctx['eqs'], ctx['ineqs'], ctx['diseqs'], ctx['disjs'])
+        if lp is not None:
+            return dict(kind='lrat_leaf', plan=lp)
+
+    # 5. Single-equation Diophantine registry methods on transformed/split equations!
+    if methods and depth > 0:
+        skip = {'algebraic_cert', 'lrat', 'descent2', 'quadratic_identity'}
+        for i, e in enumerate(ctx['eqs']):
+            vs = sp.variables(e)
+            if not vs or len(vs) > 5 or sp.degree(e) > 8:
+                continue
+            mini_rec = dict(id='', polynomials=[sp.to_tree(e)], divides=[],
+                            inequalities=[], disequalities=[], disjunctions=[])
+            for m in methods:
+                if m.name in skip or m.reads in ('laws', 'divides'):
+                    continue
+                seed = m.find(mini_rec)
+                if seed is not None:
+                    return dict(kind='registry_leaf', eq_idx=i, eq_poly=e, seed=seed)
+    return None
+
+
+def _find_elimination(ctx):
+    """Find an equation `e_i = s * v + R(other) = 0` (`s ∈ {1, -1}`) where `v` occurs linearly alone."""
+    for i, e in enumerate(ctx['eqs']):
+        if len(e) < 2:
+            continue
+        for v in sp.variables(e):
+            # Check `v` appears ONLY in the single linear monomial `((v, 1),)` with coeff ±1.
+            v_terms = [(m, c) for m, c in e.items() if any(u == v for u, _ in m)]
+            if len(v_terms) == 1 and v_terms[0][0] == ((v, 1),) and abs(v_terms[0][1]) == 1:
+                s = v_terms[0][1]
+                rest = {m: c for m, c in e.items() if m != ((v, 1),)}
+                # `s * v + rest = 0` => `v = (-s) * rest`.
+                expr = sp.scale(rest, -s)
+                if sp.degree(expr) <= 3 and len(expr) <= 6:
+                    # Only eliminate if `v` appears in at least one other constraint!
+                    others = [p for idx, p in enumerate(ctx['eqs']) if idx != i] + ctx['ineqs'] + ctx['diseqs']
+                    if any(v in sp.variables(p) for p in others):
+                        return i, v, s, expr
+    return None
+
+
+def _find_translation(ctx):
+    """Find a shift `u = v + c` that eliminates the `(d-1)`-th term of `a*v^d + b*v^(d-1) + ...`."""
+    for i, e in enumerate(ctx['eqs']):
+        for v in sp.variables(e):
+            d = sp.var_degree(e, v)
+            if d < 2 or d > 4:
+                continue
+            top = [(m, c) for m, c in e.items() if dict(m).get(v, 0) == d]
+            if len(top) != 1 or top[0][0] != ((v, d),):
+                continue
+            a = top[0][1]
+            sub = [(m, c) for m, c in e.items() if dict(m).get(v, 0) == d - 1]
+            if len(sub) != 1 or sub[0][0] != ((v, d - 1),):
+                continue
+            b = sub[0][1]
+            if b != 0 and b % (d * a) == 0:
+                shift = b // (d * a)
+                if 1 <= abs(shift) <= 32:
+                    return v, shift
+    return None
+
+
+def _find_shear(ctx):
+    """Find a unimodular shear `u = x + k*y` (`k ∈ {-2,-1,1,2}`) strictly reducing term count."""
+    for e in ctx['eqs']:
+        vs = sp.variables(e)
+        if len(vs) != 2 or sp.degree(e) < 2 or sp.degree(e) > 4:
+            continue
+        x, y = vs
+        # Require at least one mixed monomial `x^a * y^b` (`a, b >= 1`).
+        if not any(len(m) == 2 for m in e):
+            continue
+        best = None
+        for vx, vy in ((x, y), (y, x)):
+            for k in (-2, -1, 1, 2):
+                # `u = vx + k*vy` => `vx = u - k*vy`.
+                try:
+                    img = sp.substitute(e, {vx: sp.add(sp.var(vx), sp.scale(sp.var(vy), -k))})
+                except ValueError:
+                    continue
+                if len(img) < len(e) and (best is None or len(img) < best[0]):
+                    best = (len(img), vx, vy, k)
+        if best is not None:
+            return best[1], best[2], best[3]
+    return None
+
+
+def _find_product_zero(ctx):
+    """Detect a factorable equation `e_i = F1 * F2 = 0` (monomial factor or difference of squares)."""
+    for i, e in enumerate(ctx['eqs']):
+        if sp.degree(e) < 2 or not e:
+            continue
+        # 1. Common variable factor `v` dividing every term of `e`: `e = v * Q`.
+        common = set(sp.variables(e))
+        for m in e:
+            common &= {u for u, _ in m}
+        if common:
+            v = min(common)
+            Q = {}
+            for m, c in e.items():
+                dm = dict(m)
+                dm[v] -= 1
+                if dm[v] == 0:
+                    del dm[v]
+                Q[tuple(sorted(dm.items()))] = c
+            return i, sp.var(v), Q
+        # 2. Univariate integer root `r` in `[-16, 16]`: `e = (v - r) * Q`.
+        vs = sp.variables(e)
+        if len(vs) == 1:
+            v = vs[0]
+            deg = sp.degree(e)
+            coeffs = [e.get(((v, k),) if k else (), 0) for k in range(deg + 1)]
+            for r in range(-16, 17):
+                if sum(c * (r ** k) for k, c in enumerate(coeffs)) == 0:
+                    # Synthetic division by `(v - r)`.
+                    q_coeffs = [0] * deg
+                    rem = 0
+                    for k in range(deg, 0, -1):
+                        cur = coeffs[k] + rem
+                        q_coeffs[k - 1] = cur
+                        rem = cur * r
+                    if coeffs[0] + rem == 0:
+                        F1 = sp.sub(sp.var(v), sp.const(r))
+                        F2 = {(((v, k),) if k else ()): c for k, c in enumerate(q_coeffs) if c}
+                        if sp.mul(F1, F2) == e:
+                            return i, F1, F2
+        # 3. Linear factor `(v - r)` in multivariate polynomial: test if `e(v = r) == 0` identically!
+        if len(vs) <= 4 and len(e) <= 16:
+            for v in vs:
+                for r in range(-8, 9):
+                    if not sp.substitute(e, {v: sp.const(r)}):
+                        # Divide `e` by `(v - r)` treating other vars as coefficients!
+                        F1 = sp.sub(sp.var(v), sp.const(r))
+                        d_v = sp.var_degree(e, v)
+                        # Group terms by power of `v`.
+                        buckets = [{} for _ in range(d_v + 1)]
+                        for m, c in e.items():
+                            dm = dict(m)
+                            ev = dm.pop(v, 0)
+                            buckets[ev][tuple(sorted(dm.items()))] = c
+                        q_buckets = [{} for _ in range(d_v)]
+                        rem = {}
+                        for k in range(d_v, 0, -1):
+                            cur = sp.add(buckets[k], rem)
+                            q_buckets[k - 1] = cur
+                            rem = sp.scale(cur, r)
+                        if not sp.add(buckets[0], rem):
+                            F2 = {}
+                            for k, b in enumerate(q_buckets):
+                                for m_rest, c in b.items():
+                                    m_full = tuple(sorted(list(m_rest) + ([(v, k)] if k else [])))
+                                    F2[m_full] = c
+                            if sp.mul(F1, F2) == e:
+                                return i, F1, F2
+    return None
+
+
+def _find_divisor_const(ctx):
+    """Detect `L1 * L2 = C` (`0 < |C| <= MAX_DIVISOR_CONST`) for linear `L1, L2` (e.g. `x * y = 6`)."""
+    for i, e in enumerate(ctx['eqs']):
+        if sp.degree(e) != 2:
+            continue
+        c0 = e.get((), 0)
+        if c0 == 0 or abs(c0) > MAX_DIVISOR_CONST:
+            continue
+        # Simple bilinear form `a*x*y + b*x + d*y + c0 = 0` with `a = ±1`!
+        # `(a*x + d) * (y + b/a) = d*b/a - c0` (when `a = ±1`, `b/a = a*b` is integral!).
+        vs = sp.variables(e)
+        if len(vs) != 2:
+            continue
+        x, y = vs
+        if ((x, 2),) in e or ((y, 2),) in e:
+            continue
+        a = e.get(((x, 1), (y, 1)), 0)
+        if abs(a) != 1:
+            continue
+        bx = e.get(((x, 1),), 0)
+        dy = e.get(((y, 1),), 0)
+        # `a * (x + a*dy) * (y + a*bx) = a*dy*bx - c0` -> check:
+        # `(a*x + dy) * (y + a*bx) = a*x*y + a^2*bx*x + dy*y + a*dy*bx = a*x*y + bx*x + dy*y + a*dy*bx`!
+        # So `(a*x + dy) * (y + a*bx) = a*dy*bx - c0`!
+        L1 = sp.add(sp.scale(sp.var(x), a), sp.const(dy))
+        L2 = sp.add(sp.var(y), sp.const(a * bx))
+        C = a * dy * bx - c0
+        if C != 0 and abs(C) <= MAX_DIVISOR_CONST and sp.sub(sp.mul(L1, L2), sp.const(C)) == e:
+            divs = [d for d in range(1, abs(C) + 1) if abs(C) % d == 0]
+            all_divs = [-d for d in reversed(divs)] + divs
+            return i, L1, L2, C, all_divs
+    return None
+
+
+def _find_interval_split(ctx):
+    """Find a variable with a small integer range `lo <= v <= hi` (from linear bounds or SOS)."""
+    domains = lrat._extract_domains(ctx['vars'], ctx['eqs'], ctx['ineqs'], ctx['disjs'])
+    best = None
+    for v, dom in domains.items():
+        if dom['kind'] == 'disj':
+            continue  # handled by `split_disj` directly
+        if 2 <= len(dom['vals']) <= MAX_INTERVAL_SPLIT:
+            if best is None or len(dom['vals']) < len(best[1]['vals']):
+                best = (v, dom)
+    return best
+
+
+def solve_context(record, methods=None, *, max_depth=ANDOR_DEPTH, max_nodes=ANDOR_NODES,
+                  allow_direct=True):
+    """Full-context AND/OR solver. Returns a certified plan dict or None."""
+    root_ctx = _parse_ctx(record)
+    if not root_ctx['eqs'] and not root_ctx['ineqs'] and not root_ctx['diseqs'] and not root_ctx['disjs']:
+        return None
+    budget = [max_nodes]
+    next_var = [max(root_ctx['vars'], default=-1) + 1]
+
+    def dfs(ctx, depth, did_transform):
+        if budget[0] <= 0:
+            return None
+        budget[0] -= 1
+
+        leaf = _try_leaf(ctx, methods, depth, allow_direct=(allow_direct or did_transform))
+        if leaf is not None:
+            return leaf
+        if depth >= max_depth:
+            return None
+
+        # --- OR-transforms (deterministic single-branch reductions) ---
+        elim = _find_elimination(ctx)
+        if elim is not None:
+            eq_idx, v, sgn, expr = elim
+            child_ctx = _sub_ctx(ctx, {v: expr}, drop_vars=(v,), drop_eq_idx=eq_idx)
+            ch = dfs(child_ctx, depth + 1, True)
+            if ch is not None:
+                return dict(kind='eliminate', eq_idx=eq_idx, var=v, sign=sgn, expr=expr,
+                            child_ctx=child_ctx, child=ch)
+
+        tr = _find_translation(ctx)
+        if tr is not None:
+            v, shift = tr
+            u = next_var[0]
+            next_var[0] += 1
+            # `u = v + shift` => `v = u - shift`
+            sub_map = {v: sp.sub(sp.var(u), sp.const(shift))}
+            child_ctx = _sub_ctx(ctx, sub_map, drop_vars=(v,))
+            ch = dfs(child_ctx, depth + 1, True)
+            if ch is not None:
+                return dict(kind='translate', var=v, new_var=u, shift=shift,
+                            child_ctx=child_ctx, child=ch)
+
+        sh = _find_shear(ctx)
+        if sh is not None:
+            vx, vy, k = sh
+            u = next_var[0]
+            next_var[0] += 1
+            # `u = vx + k * vy` => `vx = u - k * vy`
+            sub_map = {vx: sp.add(sp.var(u), sp.scale(sp.var(vy), -k))}
+            child_ctx = _sub_ctx(ctx, sub_map, drop_vars=(vx,))
+            ch = dfs(child_ctx, depth + 1, True)
+            if ch is not None:
+                return dict(kind='shear', var=vx, other=vy, new_var=u, k=k,
+                            child_ctx=child_ctx, child=ch)
+
+        # --- AND-splits (all branches must close!) ---
+        # 1. Explicit disjunction split.
+        if ctx['disjs']:
+            d_idx = min(range(len(ctx['disjs'])), key=lambda k: len(ctx['disjs'][k]['values']))
+            dj = ctx['disjs'][d_idx]
+            if 1 <= len(dj['values']) <= 12:
+                v = dj['var']
+                children = []
+                ok = True
+                for val in dj['values']:
+                    child_ctx = _sub_ctx(ctx, {v: sp.const(val)}, drop_vars=(v,), drop_disj_idx=d_idx)
+                    ch = dfs(child_ctx, depth + 1, True)
+                    if ch is None:
+                        ok = False
+                        break
+                    children.append(dict(val=val, child_ctx=child_ctx, child=ch))
+                if ok:
+                    return dict(kind='split_disj', disj_idx=d_idx, var=v, values=dj['values'],
+                                children=children)
+
+        # 2. Factorable `F1 * F2 = 0` product split.
+        prod0 = _find_product_zero(ctx)
+        if prod0 is not None:
+            eq_idx, F1, F2 = prod0
+            children = []
+            ok = True
+            for fac in (F1, F2):
+                child_ctx = _sub_ctx(ctx, {}, drop_eq_idx=eq_idx, extra_eqs=(fac,))
+                ch = dfs(child_ctx, depth + 1, True)
+                if ch is None:
+                    ok = False
+                    break
+                children.append(dict(factor=fac, child_ctx=child_ctx, child=ch))
+            if ok:
+                return dict(kind='split_product', eq_idx=eq_idx, F1=F1, F2=F2, children=children)
+
+        # 3. Divisor split on `L1 * L2 = C`.
+        divc = _find_divisor_const(ctx)
+        if divc is not None:
+            eq_idx, L1, L2, C, divs = divc
+            children = []
+            ok = True
+            for d in divs:
+                e1 = sp.sub(L1, sp.const(d))
+                e2 = sp.sub(L2, sp.const(C // d))
+                child_ctx = _sub_ctx(ctx, {}, drop_eq_idx=eq_idx, extra_eqs=(e1, e2))
+                ch = dfs(child_ctx, depth + 1, True)
+                if ch is None:
+                    ok = False
+                    break
+                children.append(dict(div=d, quot=C // d, child_ctx=child_ctx, child=ch))
+            if ok:
+                return dict(kind='split_divisor', eq_idx=eq_idx, L1=L1, L2=L2, C=C,
+                            divs=divs, children=children)
+
+        # 4. Tight interval split (from linear box or SOS bounding box).
+        iv = _find_interval_split(ctx)
+        if iv is not None:
+            v, dom = iv
+            children = []
+            ok = True
+            for val in dom['vals']:
+                child_ctx = _sub_ctx(ctx, {v: sp.const(val)}, drop_vars=(v,))
+                ch = dfs(child_ctx, depth + 1, True)
+                if ch is None:
+                    ok = False
+                    break
+                children.append(dict(val=val, child_ctx=child_ctx, child=ch))
+            if ok:
+                return dict(kind='split_interval', var=v, dom=dom, children=children)
+
+        # 5. Sign split (`v = 0 | v >= 1 | v <= -1`) when inequalities/disequalities are present.
+        if (ctx['ineqs'] or ctx['diseqs']) and ctx['vars'] and depth + 1 <= max_depth:
+            for v in ctx['vars'][:2]:
+                branches = [
+                    ('zero', _sub_ctx(ctx, {v: sp.const(0)}, drop_vars=(v,))),
+                    ('pos', _sub_ctx(ctx, {}, extra_ineqs=(sp.sub(sp.var(v), sp.const(1)),))),
+                    ('neg', _sub_ctx(ctx, {}, extra_ineqs=(sp.sub(sp.neg(sp.var(v)), sp.const(1)),))),
+                ]
+                children = []
+                ok = True
+                for tag, bctx in branches:
+                    ch = dfs(bctx, depth + 1, True)
+                    if ch is None:
+                        ok = False
+                        break
+                    children.append(dict(tag=tag, child_ctx=bctx, child=ch))
+                if ok:
+                    return dict(kind='split_sign', var=v, children=children)
+
+        # 6. Residue split mod 2 (dividing out emergent integer content in each branch).
+        if ctx['eqs'] and ctx['vars'] and depth + 1 <= max_depth:
+            v = ctx['vars'][0]
+            q = next_var[0]
+            next_var[0] += 1
+            children = []
+            ok = True
+            for r in (0, 1):
+                sub_map = {v: sp.add(sp.scale(sp.var(q), 2), sp.const(r))}
+                raw_ctx = _sub_ctx(ctx, sub_map, drop_vars=(v,))
+                # Divide out integer content > 1 from every equation in the branch!
+                divs_c = []
+                red_eqs = []
+                for e in raw_ctx['eqs']:
+                    g = sp.content(e)
+                    if g > 1:
+                        red_eqs.append({m: c // g for m, c in e.items()})
+                        divs_c.append(g)
+                    else:
+                        red_eqs.append(e)
+                        divs_c.append(1)
+                red_ctx = dict(raw_ctx, eqs=red_eqs)
+                ch = dfs(red_ctx, depth + 1, True)
+                if ch is None:
+                    ok = False
+                    break
+                children.append(dict(rem=r, content_divs=divs_c, child_ctx=red_ctx, child=ch))
+            if ok:
+                return dict(kind='split_residue', var=v, new_var=q, mod=2, children=children)
+
+        return None
+
+    tree_node = dfs(root_ctx, 0, False)
+    if tree_node is None:
+        return None
+    return dict(andor=True, root_ctx=root_ctx, tree=tree_node)
+
+
+def _is_native_alias_residue(ctx):
+    """Return True if `ctx` is a bare variable alias `x = y` plus a small-modulus equation
+    that `AdynatosForward` already closes natively via `Eq.mp` + `Adynatos.Residues`."""
+    if ctx['ineqs'] or ctx['diseqs'] or ctx['disjs'] or len(ctx['eqs']) != 2:
+        return False
+    for i, e in enumerate(ctx['eqs']):
+        if len(e) == 2 and sp.degree(e) == 1 and () not in e and set(e.values()) == {1, -1}:
+            other = ctx['eqs'][1 - i]
+            vs = sorted(sp.variables(e))
+            sub = sp.substitute(other, {vs[0]: sp.var(vs[1])})
+            ovs = sp.variables(sub)
+            if 1 <= len(ovs) <= 2:
+                for mod in range(2, 17):
+                    if mod ** len(ovs) > 256:
+                        break
+                    if not any(sp.eval_mod(sub, dict(zip(ovs, tup)), mod) == 0
+                               for tup in product(range(mod), repeat=len(ovs))):
+                        return True
+    return False
+
+
+def discover_context(record, methods=None, *, max_depth=ANDOR_DEPTH, max_nodes=ANDOR_NODES,
+                     allow_direct=False):
+    """`theorems.py` entrypoint for the full-context AND/OR solver."""
+    ctx0 = _parse_ctx(record)
+    if _is_native_alias_residue(ctx0):
+        return None
+    # Skip single-equation small-modulus problems already closed natively by `Adynatos.Residues`.
+    if not ctx0['ineqs'] and not ctx0['diseqs'] and not ctx0['disjs'] and len(ctx0['eqs']) == 1:
+        e = ctx0['eqs'][0]
+        vs = sp.variables(e)
+        if 1 <= len(vs) <= 3:
+            for mod in range(2, 17):
+                if mod ** len(vs) > 256:
+                    break
+                if not any(sp.eval_mod(e, dict(zip(vs, tup)), mod) == 0
+                           for tup in product(range(mod), repeat=len(vs))):
+                    return None
+    plan = solve_context(record, methods, max_depth=max_depth, max_nodes=max_nodes,
+                         allow_direct=allow_direct)
+    if plan is None:
+        return None
+    vars_list = plan['root_ctx']['vars']
+    return dict(
+        method='compose_andor',
+        poly=None,
+        variables=[f'x{i}' for i in range(len(vars_list))],
+        args=vars_list,
+        plan=plan,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Lean emission for full-context AND/OR proof trees
+# ---------------------------------------------------------------------------
+
+def _emit_andor_node(node, ctx, vnames, eq_hs, ineq_hs, diseq_hs, disj_hs, pad, uid):
+    """Emit Lean tactic lines closing `False` from the current context hypotheses."""
+    kind = node['kind']
+
+    if kind == 'const_eq':
+        hn = eq_hs[node['idx']]
+        return [f'{pad}exact Adynatos.AlgebraicCert.nullstellensatz_unsat (by norm_num : ({node["val"]} : ℤ) ≠ 0) {hn}']
+    if kind == 'const_ineq':
+        hn = ineq_hs[node['idx']]
+        return [f'{pad}linarith only [{hn}]']
+    if kind == 'const_diseq':
+        hn = diseq_hs[node['idx']]
+        return [f'{pad}exact {hn} rfl']
+    if kind == 'const_disj':
+        hn = disj_hs[node['idx']]
+        return [f'{pad}exact {hn}']
+
+    if kind == 'mod_eq':
+        hn = eq_hs[node['idx']]
+        mod = node['mod']
+        vs = node['vars']
+        v_decl = ' '.join(vnames[v] for v in vs)
+        e_zmod = sp.to_lean(node['poly'], vnames)
+        return [
+            f'{pad}have hmod := congrArg (Int.cast : ℤ → ZMod {mod}) {hn}',
+            f'{pad}push_cast at hmod',
+            f'{pad}have hchk : ∀ {v_decl} : ZMod {mod}, ({e_zmod}) = 0 → False := by decide +kernel',
+            f'{pad}exact hchk {v_decl} hmod',
+        ]
+
+    if kind == 'algebraic_leaf':
+        # Inline proof using `algebraic_cert.emit` as a local `have`!
+        p = node['plan']
+        sub_prop, sub_proof = algebraic_cert.emit(None, None, p)
+        tag = uid[0]
+        uid[0] += 1
+        # Map the sub-lemma's arguments (variables + used eqs + used ineqs) from current scope!
+        sub_vars = p['vars_list']
+        # Determine used eqs/ineqs identically to `algebraic_cert.emit`:
+        sk = p['kind']
+        used_eqs, used_ineqs = [], []
+        if sk == 'ilp':
+            used_eqs, used_ineqs = list(p['eq_indices']), list(p['ineq_indices'])
+        elif sk == 'sos_direct':
+            if p['source_kind'] == 'eq':
+                used_eqs = [p['source_idx']]
+            else:
+                used_ineqs = [p['source_idx']]
+        elif sk == 'sos_ilp':
+            eq_set = set(p['ilp']['eq_indices'])
+            ineq_set = {idx for idx in p['ilp']['ineq_indices'] if idx < p['base_ineq_count']}
+            for d in p['derived']:
+                if d['source_kind'] == 'eq':
+                    eq_set.add(d['source_idx'])
+                else:
+                    ineq_set.add(d['source_idx'])
+            used_eqs, used_ineqs = sorted(eq_set), sorted(ineq_set)
+        elif sk in ('nullstellensatz', 'nullstellensatz_mod'):
+            used_eqs = [i for i, q in zip(p['eq_indices'], p['cofactors']) if q] or list(p['eq_indices'])
+        call_args = [vnames[v] for v in sub_vars] + [eq_hs[i] for i in used_eqs] + [ineq_hs[j] for j in used_ineqs]
+        L = [f'{pad}have hleaf_{tag} : {sub_prop} := by']
+        L += [f'{pad}  {ln}' for ln in sub_proof.splitlines()]
+        L.append(f'{pad}exact hleaf_{tag} ' + ' '.join(call_args))
+        return L
+
+    if kind == 'lrat_leaf':
+        p = node['plan']
+        sub_prop, sub_proof = lrat.emit(None, None, p)
+        tag = uid[0]
+        uid[0] += 1
+        # Collect used hyps identically to `lrat.emit`:
+        domains = p['domains']
+        used_eqs, used_ineqs, used_diseqs, used_disjs = set(), set(), set(), set()
+        for v in p['vars_list']:
+            dom = domains[v]
+            if dom['kind'] == 'disj':
+                used_disjs.add(dom['disj_idx'])
+            elif dom['kind'] == 'box':
+                used_ineqs.add(dom['lo_idx'])
+                used_ineqs.add(dom['hi_idx'])
+            elif dom['kind'] == 'sos_box':
+                sb = dom['sos']
+                if sb['source_kind'] == 'eq':
+                    used_eqs.add(sb['source_idx'])
+                else:
+                    used_ineqs.add(sb['source_idx'])
+        for j in p['clause_just']:
+            if j[0] == 'eq':
+                used_eqs.add(j[1])
+            elif j[0] == 'ineq':
+                used_ineqs.add(j[1])
+            elif j[0] == 'diseq':
+                used_diseqs.add(j[1])
+        call_args = (
+            [vnames[v] for v in p['vars_list']]
+            + [eq_hs[i] for i in sorted(used_eqs)]
+            + [ineq_hs[j] for j in sorted(used_ineqs)]
+            + [diseq_hs[k] for k in sorted(used_diseqs)]
+            + [disj_hs[d] for d in sorted(used_disjs)]
+        )
+        L = [f'{pad}have hleaf_{tag} : {sub_prop} := by']
+        L += [f'{pad}  {ln}' for ln in sub_proof.splitlines()]
+        L.append(f'{pad}exact hleaf_{tag} ' + ' '.join(call_args))
+        return L
+
+    if kind == 'registry_leaf':
+        seed = node['seed']
+        hn = eq_hs[node['eq_idx']]
+        args_s = ' '.join(vnames[v] for v in seed['args'])
+        return [f'{pad}exact {seed["name"]} {args_s} (by linear_combination {hn})']
+
+    # Helper to transport hypotheses into a child context given a substitution equality `hsub`.
+    def transport_hyps(child_ctx, ch_vnames, hsub_name, drop_disj=None, content_divs=None, extra_eq_hs=(), extra_ineq_hs=()):
+        tag = uid[0]
+        uid[0] += 1
+        lines = []
+        new_eq_hs = []
+        c_idx = 0
+        for idx_new, (e_new, src) in enumerate(zip(child_ctx['eqs'], child_ctx['eq_src'])):
+            en = f'he_{tag}_{idx_new}'
+            if src == -1:
+                new_eq_hs.append(extra_eq_hs[c_idx])
+                c_idx += 1
+                continue
+            e_str = sp.to_lean(e_new, ch_vnames)
+            g = content_divs[idx_new] if content_divs else 1
+            if g > 1:
+                lines += [
+                    f'{pad}have {en} : {e_str} = 0 := by',
+                    f'{pad}  apply mul_left_cancel₀ (by norm_num : ({g} : ℤ) ≠ 0)',
+                    f'{pad}  rw [mul_zero]; rw [{hsub_name}] at {eq_hs[src]}; linear_combination {eq_hs[src]}'
+                    if hsub_name else f'{pad}  rw [mul_zero]; linear_combination {eq_hs[src]}',
+                ]
+            else:
+                if hsub_name:
+                    lines.append(f'{pad}have {en} : {e_str} = 0 := by rw [{hsub_name}] at {eq_hs[src]}; linear_combination {eq_hs[src]}')
+                else:
+                    lines.append(f'{pad}have {en} : {e_str} = 0 := by linear_combination {eq_hs[src]}')
+            new_eq_hs.append(en)
+        new_ineq_hs = []
+        ci_idx = 0
+        for idx_new, (g_new, src) in enumerate(zip(child_ctx['ineqs'], child_ctx['ineq_src'])):
+            gn = f'hi_{tag}_{idx_new}'
+            if src == -1:
+                new_ineq_hs.append(extra_ineq_hs[ci_idx])
+                ci_idx += 1
+                continue
+            g_str = sp.to_lean(g_new, ch_vnames)
+            if hsub_name:
+                lines.append(f'{pad}have {gn} : (0 : ℤ) ≤ {g_str} := by rw [{hsub_name}] at {ineq_hs[src]}; linarith only [{ineq_hs[src]}]')
+            else:
+                lines.append(f'{pad}have {gn} : (0 : ℤ) ≤ {g_str} := by linarith only [{ineq_hs[src]}]')
+            new_ineq_hs.append(gn)
+        new_diseq_hs = []
+        for idx_new, (d_new, src) in enumerate(zip(child_ctx['diseqs'], child_ctx['diseq_src'])):
+            dn = f'hd_{tag}_{idx_new}'
+            d_str = sp.to_lean(d_new, ch_vnames)
+            if hsub_name:
+                lines.append(f'{pad}have {dn} : {d_str} ≠ 0 := by intro h; apply {diseq_hs[src]}; rw [{hsub_name}]; linear_combination h')
+            else:
+                lines.append(f'{pad}have {dn} : {d_str} ≠ 0 := by intro h; apply {diseq_hs[src]}; linear_combination h')
+            new_diseq_hs.append(dn)
+        new_disj_hs = [h for idx, h in enumerate(disj_hs)
+                       if idx != drop_disj and ctx['disjs'][idx]['var'] in child_ctx['vars']]
+        return lines, new_eq_hs, new_ineq_hs, new_diseq_hs, new_disj_hs
+
+    # Note: for nonlinear `ineqs` under substitution, `linarith` fails when degree >= 2,
+    # so use `have hid : new = old := by rw [hsub]; ring; linarith only [old, hid]`!
+    def transport_hyps_safe(child_ctx, ch_vnames, hsub_name, drop_disj=None, content_divs=None, extra_eq_hs=(), extra_ineq_hs=()):
+        tag = uid[0]
+        uid[0] += 1
+        lines = []
+        new_eq_hs = []
+        c_idx = 0
+        for idx_new, (e_new, src) in enumerate(zip(child_ctx['eqs'], child_ctx['eq_src'])):
+            en = f'he_{tag}_{idx_new}'
+            if src == -1:
+                new_eq_hs.append(extra_eq_hs[c_idx])
+                c_idx += 1
+                continue
+            e_str = sp.to_lean(e_new, ch_vnames)
+            g = content_divs[idx_new] if content_divs else 1
+            if g > 1:
+                lines += [
+                    f'{pad}have {en} : {e_str} = 0 := by',
+                    f'{pad}  apply mul_left_cancel₀ (by norm_num : ({g} : ℤ) ≠ 0)',
+                    f'{pad}  have h0 : ({g} : ℤ) * ({e_str}) = {sp.to_lean(ctx["eqs"][src], vnames)} := by '
+                    + (f'rw [{hsub_name}]; ring' if hsub_name else 'ring'),
+                    f'{pad}  rw [h0, {eq_hs[src]}, mul_zero]',
+                ]
+            else:
+                lines += [
+                    f'{pad}have {en} : {e_str} = 0 := by',
+                    f'{pad}  have h0 : {e_str} = {sp.to_lean(ctx["eqs"][src], vnames)} := by '
+                    + (f'rw [{hsub_name}]; ring' if hsub_name else 'ring'),
+                    f'{pad}  rw [h0, {eq_hs[src]}]',
+                ]
+            new_eq_hs.append(en)
+        new_ineq_hs = []
+        ci_idx = 0
+        for idx_new, (g_new, src) in enumerate(zip(child_ctx['ineqs'], child_ctx['ineq_src'])):
+            gn = f'hi_{tag}_{idx_new}'
+            if src == -1:
+                new_ineq_hs.append(extra_ineq_hs[ci_idx])
+                ci_idx += 1
+                continue
+            g_str = sp.to_lean(g_new, ch_vnames)
+            lines += [
+                f'{pad}have {gn} : (0 : ℤ) ≤ {g_str} := by',
+                f'{pad}  have h0 : {g_str} = {sp.to_lean(ctx["ineqs"][src], vnames)} := by '
+                + (f'rw [{hsub_name}]; ring' if hsub_name else 'ring'),
+                f'{pad}  rw [h0]; exact {ineq_hs[src]}',
+            ]
+            new_ineq_hs.append(gn)
+        new_diseq_hs = []
+        for idx_new, (d_new, src) in enumerate(zip(child_ctx['diseqs'], child_ctx['diseq_src'])):
+            dn = f'hd_{tag}_{idx_new}'
+            d_str = sp.to_lean(d_new, ch_vnames)
+            lines += [
+                f'{pad}have {dn} : {d_str} ≠ 0 := by',
+                f'{pad}  have h0 : {d_str} = {sp.to_lean(ctx["diseqs"][src], vnames)} := by '
+                + (f'rw [{hsub_name}]; ring' if hsub_name else 'ring'),
+                f'{pad}  rw [h0]; exact {diseq_hs[src]}',
+            ]
+            new_diseq_hs.append(dn)
+        new_disj_hs = [h for idx, h in enumerate(disj_hs)
+                       if idx != drop_disj and ctx['disjs'][idx]['var'] in child_ctx['vars']]
+        return lines, new_eq_hs, new_ineq_hs, new_diseq_hs, new_disj_hs
+
+    if kind == 'eliminate':
+        tag = uid[0]
+        uid[0] += 1
+        vn = vnames[node['var']]
+        expr_s = sp.to_lean(node['expr'], vnames)
+        hsub = f'helim_{tag}'
+        L = [f'{pad}have {hsub} : {vn} = {expr_s} := by linear_combination ({-node["sign"]} : ℤ) * {eq_hs[node["eq_idx"]]}']
+        tlines, neq, nin, ndi, ndj = transport_hyps_safe(node['child_ctx'], vnames, hsub)
+        return L + tlines + _emit_andor_node(node['child'], node['child_ctx'], vnames, neq, nin, ndi, ndj, pad, uid)
+
+    if kind == 'translate':
+        tag = uid[0]
+        uid[0] += 1
+        vn = vnames[node['var']]
+        un = f'u_{tag}'
+        ch_vnames = dict(vnames)
+        ch_vnames[node['new_var']] = un
+        hsub = f'htr_{tag}'
+        L = [
+            f'{pad}set {un} : ℤ := {vn} + ({node["shift"]} : ℤ)',
+            f'{pad}have {hsub} : {vn} = {un} - ({node["shift"]} : ℤ) := by omega',
+        ]
+        tlines, neq, nin, ndi, ndj = transport_hyps_safe(node['child_ctx'], ch_vnames, hsub)
+        return L + tlines + _emit_andor_node(node['child'], node['child_ctx'], ch_vnames, neq, nin, ndi, ndj, pad, uid)
+
+    if kind == 'shear':
+        tag = uid[0]
+        uid[0] += 1
+        vn = vnames[node['var']]
+        on = vnames[node['other']]
+        un = f'u_{tag}'
+        ch_vnames = dict(vnames)
+        ch_vnames[node['new_var']] = un
+        hsub = f'hsh_{tag}'
+        L = [
+            f'{pad}set {un} : ℤ := {vn} + ({node["k"]} : ℤ) * {on}',
+            f'{pad}have {hsub} : {vn} = {un} - ({node["k"]} : ℤ) * {on} := by ring',
+        ]
+        tlines, neq, nin, ndi, ndj = transport_hyps_safe(node['child_ctx'], ch_vnames, hsub)
+        return L + tlines + _emit_andor_node(node['child'], node['child_ctx'], ch_vnames, neq, nin, ndi, ndj, pad, uid)
+
+    if kind == 'split_disj':
+        tag = uid[0]
+        uid[0] += 1
+        hdj = disj_hs[node['disj_idx']]
+        hs_br = [f'hdj_{tag}_{k}' for k in range(len(node['children']))]
+        L = [f'{pad}rcases {hdj} with ' + ' | '.join(hs_br)]
+        for k, ch in enumerate(node['children']):
+            L.append(f'{pad}·')
+            tlines, neq, nin, ndi, ndj = transport_hyps_safe(ch['child_ctx'], vnames, hs_br[k], drop_disj=node['disj_idx'])
+            L += [f'  {ln}' for ln in tlines]
+            L += _emit_andor_node(ch['child'], ch['child_ctx'], vnames, neq, nin, ndi, ndj, pad + '  ', uid)
+        return L
+
+    if kind == 'split_product':
+        tag = uid[0]
+        uid[0] += 1
+        f1_s = sp.to_lean(node['F1'], vnames)
+        f2_s = sp.to_lean(node['F2'], vnames)
+        he = eq_hs[node['eq_idx']]
+        hf1, hf2 = f'hfac1_{tag}', f'hfac2_{tag}'
+        L = [
+            f'{pad}have hprod_{tag} : ({f1_s}) * ({f2_s}) = 0 := by linear_combination {he}',
+            f'{pad}rcases mul_eq_zero.mp hprod_{tag} with {hf1} | {hf2}',
+        ]
+        for hf, ch in zip((hf1, hf2), node['children']):
+            L.append(f'{pad}·')
+            tlines, neq, nin, ndi, ndj = transport_hyps_safe(ch['child_ctx'], vnames, None, extra_eq_hs=(hf,))
+            L += [f'  {ln}' for ln in tlines]
+            L += _emit_andor_node(ch['child'], ch['child_ctx'], vnames, neq, nin, ndi, ndj, pad + '  ', uid)
+        return L
+
+    if kind == 'split_divisor':
+        tag = uid[0]
+        uid[0] += 1
+        l1_s = sp.to_lean(node['L1'], vnames)
+        l2_s = sp.to_lean(node['L2'], vnames)
+        C = node['C']
+        divs = node['divs']
+        he = eq_hs[node['eq_idx']]
+        alts = ' ∨ '.join(f'({l1_s}) = ({d} : ℤ)' for d in divs)
+        hs_br = [f'hdiv_{tag}_{k}' for k in range(len(divs))]
+        L = [
+            f'{pad}have hmul_{tag} : ({l1_s}) * ({l2_s}) = ({C} : ℤ) := by linear_combination {he}',
+            f'{pad}have hdivs_{tag} : {alts} := by',
+            f'{pad}  have hle : ({l1_s}).natAbs ≤ {abs(C)} := by',
+            f'{pad}    have hdvd : ({l1_s}).natAbs ∣ {abs(C)} := by',
+            f'{pad}      refine ⟨({l2_s}).natAbs, ?_⟩',
+            f'{pad}      have h := congrArg Int.natAbs hmul_{tag}',
+            f'{pad}      simpa [Int.natAbs_mul] using h.symm',
+            f'{pad}    exact Nat.le_of_dvd (by decide) hdvd',
+            f'{pad}  have hbd : -({abs(C)} : ℤ) ≤ ({l1_s}) ∧ ({l1_s}) ≤ ({abs(C)} : ℤ) := by omega',
+            f'{pad}  generalize hL1 : ({l1_s}) = t at hmul_{tag} hbd ⊢',
+            f'{pad}  interval_cases t <;> first | omega | (exfalso; omega)',
+            f'{pad}rcases hdivs_{tag} with ' + ' | '.join(hs_br),
+        ]
+        for k, ch in enumerate(node['children']):
+            d, q = ch['div'], ch['quot']
+            he1, he2 = f'hdl1_{tag}_{k}', f'hdl2_{tag}_{k}'
+            L += [
+                f'{pad}· have {he1} : ({l1_s}) - ({d} : ℤ) = 0 := by omega',
+                f'{pad}  have {he2} : ({l2_s}) - ({q} : ℤ) = 0 := by',
+                f'{pad}    have : ({d} : ℤ) * ({l2_s}) = ({C} : ℤ) := by rw [← {hs_br[k]}]; exact hmul_{tag}',
+                f'{pad}    omega',
+            ]
+            tlines, neq, nin, ndi, ndj = transport_hyps_safe(ch['child_ctx'], vnames, None, extra_eq_hs=(he1, he2))
+            L += [f'  {ln}' for ln in tlines]
+            L += _emit_andor_node(ch['child'], ch['child_ctx'], vnames, neq, nin, ndi, ndj, pad + '  ', uid)
+        return L
+
+    if kind == 'split_interval':
+        tag = uid[0]
+        uid[0] += 1
+        vn = vnames[node['var']]
+        dom = node['dom']
+        vals = dom['vals']
+        alts = ' ∨ '.join(f'{vn} = ({val} : ℤ)' for val in vals)
+        hs_br = [f'hiv_{tag}_{k}' for k in range(len(vals))]
+        L = []
+        if dom['kind'] == 'sos_box':
+            sb = dom['sos']
+            a, B_av, B, M, K = sb['a'], sb['B_av'], sb['bound'], sb['M'], sb['K']
+            S_expr = algebraic_cert._emit_sq_sum(sb['squares'], vnames)
+            if sb['source_kind'] == 'eq':
+                hn = eq_hs[sb['source_idx']]
+                L += [
+                    f'{pad}have hbox_{tag} : (-({B} : ℤ) ≤ {vn} ∧ {vn} ≤ ({B} : ℤ)) := by',
+                    f'{pad}  have hS : (0 : ℤ) ≤ {S_expr} := by positivity',
+                    f'{pad}  have hid : (({a} : ℤ) * {vn}) ^ 2 + ({S_expr}) = ({M} : ℤ) := by linear_combination ({K * sb["sign"]} : ℤ) * {hn}',
+                    f'{pad}  have hb := Adynatos.AlgebraicCert.sos_bound hS (by norm_num : (0 : ℤ) ≤ {B_av}) (by norm_num) hid',
+                    f'{pad}  omega',
+                ]
+            else:
+                hn = ineq_hs[sb['source_idx']]
+                g_str = sp.to_lean(ctx['ineqs'][sb['source_idx']], vnames)
+                L += [
+                    f'{pad}have hbox_{tag} : (-({B} : ℤ) ≤ {vn} ∧ {vn} ≤ ({B} : ℤ)) := by',
+                    f'{pad}  have hS : (0 : ℤ) ≤ ({K} : ℤ) * ({g_str}) + ({S_expr}) := by',
+                    f'{pad}    have hsq : (0 : ℤ) ≤ {S_expr} := by positivity',
+                    f'{pad}    linarith only [{hn}, hsq]',
+                    f'{pad}  have hid : (({a} : ℤ) * {vn}) ^ 2 + (({K} : ℤ) * ({g_str}) + ({S_expr})) = ({M} : ℤ) := by ring',
+                    f'{pad}  have hb := Adynatos.AlgebraicCert.sos_bound hS (by norm_num : (0 : ℤ) ≤ {B_av}) (by norm_num) hid',
+                    f'{pad}  omega',
+                ]
+        L += [
+            f'{pad}have hmem_{tag} : {alts} := by omega',
+            f'{pad}rcases hmem_{tag} with ' + ' | '.join(hs_br),
+        ]
+        for k, ch in enumerate(node['children']):
+            L.append(f'{pad}·')
+            tlines, neq, nin, ndi, ndj = transport_hyps_safe(ch['child_ctx'], vnames, hs_br[k])
+            L += [f'  {ln}' for ln in tlines]
+            L += _emit_andor_node(ch['child'], ch['child_ctx'], vnames, neq, nin, ndi, ndj, pad + '  ', uid)
+        return L
+
+    if kind == 'split_sign':
+        tag = uid[0]
+        uid[0] += 1
+        vn = vnames[node['var']]
+        h0, hp, hn = f'hsgn0_{tag}', f'hsgnp_{tag}', f'hsgnn_{tag}'
+        L = [f'{pad}rcases Adynatos.AlgebraicCert.split_sign {vn} with {h0} | {hp} | {hn}']
+        for idx_s, ch in enumerate(node['children']):
+            L.append(f'{pad}·')
+            if idx_s == 0:
+                tlines, neq, nin, ndi, ndj = transport_hyps_safe(ch['child_ctx'], vnames, h0)
+            elif idx_s == 1:
+                tlines, neq, nin, ndi, ndj = transport_hyps_safe(ch['child_ctx'], vnames, None, extra_ineq_hs=(hp,))
+            else:
+                tlines, neq, nin, ndi, ndj = transport_hyps_safe(ch['child_ctx'], vnames, None, extra_ineq_hs=(hn,))
+            L += [f'  {ln}' for ln in tlines]
+            L += _emit_andor_node(ch['child'], ch['child_ctx'], vnames, neq, nin, ndi, ndj, pad + '  ', uid)
+        return L
+
+    if kind == 'split_residue':
+        tag = uid[0]
+        uid[0] += 1
+        vn = vnames[node['var']]
+        qn = f'q_{tag}'
+        ch_vnames = dict(vnames)
+        ch_vnames[node['new_var']] = qn
+        L = [f'{pad}rcases Int.emod_two_eq_zero_or_one {vn} with hrem_{tag} | hrem_{tag}']
+        for ch in node['children']:
+            r = ch['rem']
+            hsub = f'hres_{tag}_{r}'
+            L += [
+                f'{pad}· obtain ⟨{qn}, {hsub}⟩ : ∃ {qn} : ℤ, {vn} = 2 * {qn} + ({r} : ℤ) := ⟨{vn} / 2, by omega⟩',
+            ]
+            tlines, neq, nin, ndi, ndj = transport_hyps_safe(ch['child_ctx'], ch_vnames, hsub,
+                                                             content_divs=ch['content_divs'])
+            L += [f'  {ln}' for ln in tlines]
+            L += _emit_andor_node(ch['child'], ch['child_ctx'], ch_vnames, neq, nin, ndi, ndj, pad + '  ', uid)
+        return L
+
+    raise ValueError(f'unknown AND/OR node kind {kind!r}')
+
+
+def emit_context(plan):
+    """Emit `(prop_str, proof_str)` for a full-context AND/OR proof tree."""
+    ctx = plan['root_ctx']
+    vars_list = ctx['vars']
+    vnames = {v: f'x{i}' for i, v in enumerate(vars_list)}
+    hyps = []
+    eq_hs, ineq_hs, diseq_hs, disj_hs = [], [], [], []
+    for i, e in enumerate(ctx['eqs']):
+        hyps.append(f'({sp.to_lean(e, vnames)} = 0)')
+        eq_hs.append(f'heq{i}')
+    for j, g in enumerate(ctx['ineqs']):
+        hyps.append(f'((0 : ℤ) ≤ {sp.to_lean(g, vnames)})')
+        ineq_hs.append(f'hin{j}')
+    for k, d in enumerate(ctx['diseqs']):
+        hyps.append(f'({sp.to_lean(d, vnames)} ≠ 0)')
+        diseq_hs.append(f'hneq{k}')
+    for idx, dj in enumerate(ctx['disjs']):
+        vn = vnames[dj['var']]
+        alts = ' ∨ '.join(f'{vn} = ({c} : ℤ)' for c in dj['values'])
+        hyps.append(f'({alts})')
+        disj_hs.append(f'hdj{idx}')
+
+    vdecl = ' '.join(vnames[v] for v in vars_list)
+    prefix = f'∀ {vdecl} : ℤ, ' if vdecl else ''
+    prop = prefix + ''.join(f'{h} → ' for h in hyps) + 'False'
+    intros = [vnames[v] for v in vars_list] + eq_hs + ineq_hs + diseq_hs + disj_hs
+    body = _emit_andor_node(plan['tree'], ctx, vnames, eq_hs, ineq_hs, diseq_hs, disj_hs, '', [0])
+    proof = '\n'.join([f'intro {" ".join(intros)}'] + body)
+    return prop, proof
