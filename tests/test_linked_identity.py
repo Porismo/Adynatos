@@ -262,6 +262,12 @@ class Pairs(unittest.TestCase):
         self.assertIn('Adynatos.LinkedIdentity.pair [3, 7, 37] 5', proof)
         self.assertIn('Adynatos.LinkedIdentity.odd_symbol 37 1 37 (1)', proof)
         self.assertIn('Adynatos.LinkedIdentity.two_symbol 3 8 (1)', proof)
+        # Each tactic names what it uses, and the kernel reads the residues at the four places.
+        self.assertNotRegex(proof, r'simp_all|interval_cases|native_decide')
+        self.assertNotRegex(proof, r'\b(n?linarith|simp)\b(?!\s+only\b)')
+        self.assertIn('linarith only [pos1]', proof)
+        self.assertIn('linarith only [pos2]', proof)
+        self.assertEqual(proof.count('List.length_nil]; decide +kernel) eq'), len(plan['local']))
         # The letters follow the claim. When it names the cubic variable first, y = a and
         # x = b, and the pair is the same.
         swapped = {'aaa': 1, 'aa': 1, 'ab': 1, 'bbbb': 1, '': -3}
@@ -284,6 +290,17 @@ class LastResort(unittest.TestCase):
         self.assertIs(method, registry.BY_NAME['linked_identity'])
         self.assertEqual(seed['plan']['c'], [3, -3])
         self.assertEqual(registry.last(self.record(soluble(LINKED)), {}, None), (None, None))
+
+    def test_small_point_first(self):
+        # A curve with a small integer point has no proof, so it is not searched: the check
+        # of the identity search comes first.
+        with mock.patch.object(linked, 'search', side_effect=AssertionError('searched')):
+            for poly in (soluble(LINKED), soluble(NEGATIVE), soluble(THREE), soluble(TWO), POINT):
+                self.assertIsNone(linked.discover([compose.tree(poly, {'a': 0, 'b': 1})]))
+        # A curve without one is searched.
+        with mock.patch.object(linked, 'search', return_value=None) as searched:
+            self.assertIsNone(linked.discover([compose.tree(LINKED, {'a': 0, 'b': 1})]))
+        searched.assert_called_once()
 
     def test_modules(self):
         # LinkedIdentity imports the other two, so they are compiled first.

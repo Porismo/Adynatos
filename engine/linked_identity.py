@@ -61,7 +61,7 @@ from curve_forms import (
     value,
 )
 
-from quadratic_identity import UNITS, _linear
+from quadratic_identity import UNITS, _has_small_cubic_point, _linear
 from quadratic_identity_emit import NS as QI, _series, lst
 
 NS = 'Adynatos.LinkedIdentity'
@@ -542,7 +542,11 @@ def discover(trees):
         except ValueError:
             continue
         found = curve(poly)
-        if found and (plan := search(found[3])):
+        # A curve with an integer point has no proof. The check for a small one costs
+        # nothing beside the search, so it comes first.
+        if not found or _has_small_cubic_point(found[3]):
+            continue
+        if plan := search(found[3]):
             xv, yv, sigma, _ = found
             return dict(method='linked_identity', poly=poly, variables=''.join(binders.values()),
                         args=list(binders), plan=export(xv, yv, sigma, plan))
@@ -613,9 +617,9 @@ def emit(poly, variables, plan):
         L += _positive(i, expr(P), s, xv, yv, fP, text, expr)
     # A = -c2*P1 and B = -c1*P2 take their signs from the constants.
     c1, c2 = plan['c']
-    for name, X, c in (('A', A, c2), ('B', B, c1)):
-        L.append(f'have s{name} : {X} < 0 := by linarith' if c > 0
-                 else f'have s{name} : 0 < {X} := by linarith')
+    for name, X, c, pos in (('A', A, c2, 'pos1'), ('B', B, c1, 'pos2')):
+        L.append(f'have s{name} : {X} < 0 := by linarith only [{pos}]' if c > 0
+                 else f'have s{name} : 0 < {X} := by linarith only [{pos}]')
         L.append(f'have h{name} : {X} ≠ 0 := s{name}.ne' + ('' if c > 0 else "'"))
     R, C = [expr(uni(p)) for p in plan['R']], [expr(uni(p)) for p in plan['C']]
     for i, (X, T, Y) in enumerate(((A, TA, B), (B, TB, A))):
