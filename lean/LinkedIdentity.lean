@@ -2,7 +2,7 @@ import HilbertSymbol
 import QuadraticIdentity
 
 /- A linked pair of quadratic identities on the integer points of a curve (Grechuk and Go,
-   arXiv:2610.18916, Section 2): A * TA = R1^2 - B * C1^2 and B * TB = R2^2 - A * C2^2.
+   arXiv:2610.18916): A * TA = R1^2 - B * C1^2 and B * TB = R2^2 - A * C2^2.
    The Hilbert symbol of A and B is 1 at every odd prime outside a finite list, so the
    symbols at 2, at infinity and at the listed primes multiply to 1. At each of those
    primes a scan of the residue classes of the curve modulo a power of the prime gives the

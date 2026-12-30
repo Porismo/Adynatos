@@ -1,6 +1,6 @@
 """A linked pair of quadratic identities on a cubic curve in y.
 
-Grechuk and Go (arXiv:2610.18916, Section 2) settle some curves
+In the proofs that accompany arXiv:2610.18916, Grechuk and Go settle some curves
 y^3 + a(x)*y^2 + b(x)*y + c(x) = 0 with two identities that hold on the curve,
 
     P1*T1 = U1^2 + c*P2*V1^2    and    P2*T2 = U2^2 + c'*P1*V2^2,

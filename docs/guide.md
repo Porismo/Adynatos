@@ -102,6 +102,7 @@ Nanoda checks the saved export again without Lean and without repeating the sear
 | A divisibility and a square with the same unknown | [Coupled obstructions](https://github.com/Porismo/Adynatos-research/blob/main/research/coupled/README.md) |
 | A curve $y^3+a(x)y^2+b(x)y+c(x)=0$ with $c$ of degree four or more, four to eight through a claim | [Quadratic identities](reference.md#quadratic-identities-on-cubic-curves), found from the equation alone |
 | A curve that takes that form after $y\mapsto-y$ or $Y=by$ | [A reduction](reference.md#composing-reductions-with-methods), which the engine finds and Lean checks |
+| A curve of that form with $c$ of degree four that no identity settles | [A linked pair of identities](reference.md#linked-pairs-of-quadratic-identities) and the product formula for the Hilbert symbol, tried last |
 | A quadratic or cubic norm form | [Norm descents](https://github.com/Porismo/Adynatos-research/blob/main/research/known_cubics/arguments.md) and [paired norm search](https://github.com/Porismo/Adynatos-research/blob/main/research/known_cubics/transfer.md) |
 | An equation with descent beyond quadratics | [Forced substitutions](../benchmarks/README.md#integral-descent-by-substitution) |
 
