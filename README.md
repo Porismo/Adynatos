@@ -94,7 +94,7 @@ The first command takes a minute or two and reports `"problem": "PROVED"`. The p
 
 Run each script with `lake env python3 -BS` from the repository root. With the package installed, `lake env adynatos manifest FILE --out DIR` runs the same script from your own Lake package, and likewise for the others. See [the reference](docs/reference.md#run-the-engine-from-your-own-package).
 
-**Full documentation:** [Guide](docs/guide.md) · [Reference](docs/reference.md) · [Performance Rubric](docs/performance-rubric.md) · [All pages](docs/README.md)
+**Full documentation:** [Guide](docs/guide.md) · [Reference](docs/reference.md) · [Performance Doctrine](docs/performance-doctrine.md) · [All pages](docs/README.md)
 
 ## Help
 

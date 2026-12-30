@@ -2,13 +2,13 @@
 
 Everything about Adynatos beyond the [README](../README.md), one page per purpose.
 
-[README](../README.md) · [Documentation](README.md) · [Guide](guide.md) · [Reference](reference.md) · [Performance Rubric](performance-rubric.md)
+[README](../README.md) · [Documentation](README.md) · [Guide](guide.md) · [Reference](reference.md) · [Performance Doctrine](performance-doctrine.md)
 
 ## Start here
 
 - [Guide](guide.md): state a claim, read a result and choose between the kinds of search.
 - [Reference](reference.md): the declaration format, search rules, outputs, limits and coverage.
-- [Performance Rubric](performance-rubric.md): the eight algorithmic and Lean-emission performance principles governing every engine, grounded in 1960s–1980s literature and enforced automatically by tests.
+- [Performance Doctrine](performance-doctrine.md): the standing eight-principle algorithmic, kernel-checking, and Lean-emission doctrine governing every engine, grounded in 1960s–1980s literature and enforced automatically by tests (also referenced in [`AGENTS.md`](../AGENTS.md)).
 
 ## Results
 
