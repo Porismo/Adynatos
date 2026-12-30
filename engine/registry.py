@@ -15,7 +15,8 @@ sublattice the substitution reaches. A method that states `given` takes the imag
 that substitution and returns a plan for the polynomial before the reduction.
 
 A method in LAST is tried only on a claim that nothing else settles: no method in METHODS,
-no chain of reductions and no scaled image. It therefore changes no proof the engine has.
+no chain of reductions, no scaled image and no split of its context. It therefore changes
+no proof the engine has.
 """
 from dataclasses import dataclass
 from typing import Callable, Optional

@@ -420,7 +420,8 @@ class LinkedProofs(unittest.TestCase):
 
     def test_false_symbols_fail_in_lean(self):
         # A plan that moves the -1 from 3 to 7 still multiplies to -1, and Lean reads the
-        # residues itself: the scan at 3 fails, so nothing is proved.
+        # residues itself: `decide` proves that the scan at 3 is false, so nothing is proved.
+        # The engine keeps the end of Lean's output, which is the end of that proposition.
         real = linked.search
 
         def moved(F):
@@ -433,7 +434,7 @@ class LinkedProofs(unittest.TestCase):
         cases = {'linked': '∀ x y : ℤ, x^4+x*y+y^3+y^2-3 = 0 → False'}
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp) / 'proofs'
-            with self.assertRaisesRegex(RuntimeError, '(?s)decide'):
+            with self.assertRaisesRegex(RuntimeError, r'(?s)lean failed.*=\s+true\s+is false'):
                 search(cases, 3, out)
             self.assertFalse(out.exists())
 
