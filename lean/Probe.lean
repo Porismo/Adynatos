@@ -24,26 +24,112 @@ private def tree (xs : Array Expr) : Residues.Form Expr → Option Json
   | .pow a n => do return .arr #[.str "^",← tree xs a,toJson n]
   | .var _ => none
 
+/-- Extract a finite integer disjunction `v = c1 ∨ v = c2 ∨ ...` for one binder. -/
+private partial def finiteDisj (xs : Array Expr) (e : Expr) : MetaM (Option (Nat × Array Int)) := do
+  if e.isAppOfArity ``Or 2 then
+    let some (i1, vs1) ← finiteDisj xs e.appFn!.appArg! | return none
+    let some (i2, vs2) ← finiteDisj xs e.appArg! | return none
+    if i1 == i2 then return some (i1, vs1 ++ vs2) else return none
+  let some (α, l, r) := e.eq? | return none
+  unless α.isConstOf ``Int do return none
+  if let some i := xs.idxOf? l then
+    if let some n ← getIntValue? r then return some (i, #[n])
+  if let some i := xs.idxOf? r then
+    if let some n ← getIntValue? l then return some (i, #[n])
+  return none
+
+/-- Extract a conjunction of integer equalities `p1 = 0 ∧ p2 = 0 ∧ ...` (from `¬ (...)`). -/
+private partial def zeroConj (xs : Array Expr) (e : Expr) : MetaM (Option (Array Json)) := do
+  if e.isAppOfArity ``And 2 then
+    let some a ← zeroConj xs e.appFn!.appArg! | return none
+    let some b ← zeroConj xs e.appArg! | return none
+    return some (a ++ b)
+  let some (α, l, r) := e.eq? | return none
+  unless α.isConstOf ``Int do return none
+  let some p := tree xs (.sub (← Residues.reflectInt l 32) (← Residues.reflectInt r 32)) | return none
+  return some #[p]
+
 elab "#polynomials " tag:str " : " t:term : command => do
-  let (rows,divs) ← liftTermElabM do
+  let row ← liftTermElabM do
     let ty ← Term.elabType t
     Term.synthesizeSyntheticMVarsNoPostponing
     forallTelescope (← instantiateMVars ty) fun xs _ => do
       let mut rows := #[]
       let mut divs := #[]
-      for h in xs do
+      let mut ineqs := #[]
+      let mut diseqs := #[]
+      let mut nonzeros := #[]
+      let mut disjs := #[]
+      let mut intVars := #[]
+      for i in [:xs.size] do
+        let h := xs[i]!
         let hyp ← inferType h
+        if hyp.isConstOf ``Int then
+          intVars := intVars.push (toJson i)
+          continue
         if hyp.isAppOfArity ``Dvd.dvd 4 && hyp.getAppArgs[0]!.isConstOf ``Int then
-          let some lhs := tree xs (← Residues.reflectInt hyp.appFn!.appArg! 16) | continue
-          let some rhs := tree xs (← Residues.reflectInt hyp.appArg! 16) | continue
-          divs := divs.push (Json.arr #[lhs,rhs])
-        let some (α,l,r) := hyp.eq? | continue
-        unless α.isConstOf ``Int do continue
-        let some p := tree xs (.sub (← Residues.reflectInt l 16) (← Residues.reflectInt r 16))
-          | continue
-        rows := rows.push p
-      return (rows,divs)
-  let row := Json.mkObj [("id",toJson tag.getString),("polynomials",toJson rows),("divides",toJson divs)]
+          if let some lhs := tree xs (← Residues.reflectInt hyp.appFn!.appArg! 32) then
+            if let some rhs := tree xs (← Residues.reflectInt hyp.appArg! 32) then
+              divs := divs.push (Json.arr #[lhs,rhs])
+          continue
+        if let some (α,l,r) := hyp.eq? then
+          if α.isConstOf ``Int then
+            if let some p := tree xs (.sub (← Residues.reflectInt l 32) (← Residues.reflectInt r 32)) then
+              rows := rows.push p
+          continue
+        if hyp.isAppOfArity ``LE.le 4 && hyp.getAppArgs[0]!.isConstOf ``Int then
+          let l := hyp.appFn!.appArg!
+          let r := hyp.appArg!
+          if let some p := tree xs (.sub (← Residues.reflectInt r 32) (← Residues.reflectInt l 32)) then
+            ineqs := ineqs.push (Json.mkObj [("poly", p), ("strict", toJson false), ("hyp", toJson i)])
+          continue
+        if hyp.isAppOfArity ``LT.lt 4 && hyp.getAppArgs[0]!.isConstOf ``Int then
+          let l := hyp.appFn!.appArg!
+          let r := hyp.appArg!
+          if let some p := tree xs (.sub (← Residues.reflectInt r 32) (← Residues.reflectInt l 32)) then
+            ineqs := ineqs.push (Json.mkObj [("poly", p), ("strict", toJson true), ("hyp", toJson i)])
+          continue
+        if hyp.isAppOfArity ``GE.ge 4 && hyp.getAppArgs[0]!.isConstOf ``Int then
+          let l := hyp.appFn!.appArg!
+          let r := hyp.appArg!
+          if let some p := tree xs (.sub (← Residues.reflectInt l 32) (← Residues.reflectInt r 32)) then
+            ineqs := ineqs.push (Json.mkObj [("poly", p), ("strict", toJson false), ("hyp", toJson i)])
+          continue
+        if hyp.isAppOfArity ``GT.gt 4 && hyp.getAppArgs[0]!.isConstOf ``Int then
+          let l := hyp.appFn!.appArg!
+          let r := hyp.appArg!
+          if let some p := tree xs (.sub (← Residues.reflectInt l 32) (← Residues.reflectInt r 32)) then
+            ineqs := ineqs.push (Json.mkObj [("poly", p), ("strict", toJson true), ("hyp", toJson i)])
+          continue
+        if hyp.isAppOfArity ``Ne 3 && hyp.getAppArgs[0]!.isConstOf ``Int then
+          let l := hyp.appFn!.appArg!
+          let r := hyp.appArg!
+          if let some p := tree xs (.sub (← Residues.reflectInt l 32) (← Residues.reflectInt r 32)) then
+            diseqs := diseqs.push (Json.mkObj [("poly", p), ("hyp", toJson i)])
+          continue
+        if let some neg ← matchNot? hyp then
+          if let some (α,l,r) := neg.eq? then
+            if α.isConstOf ``Int then
+              if let some p := tree xs (.sub (← Residues.reflectInt l 32) (← Residues.reflectInt r 32)) then
+                diseqs := diseqs.push (Json.mkObj [("poly", p), ("hyp", toJson i)])
+            continue
+          if neg.isAppOfArity ``And 2 then
+            if let some ps ← zeroConj xs neg then
+              nonzeros := nonzeros.push (Json.mkObj [("polys", toJson ps), ("hyp", toJson i)])
+            continue
+        if hyp.isAppOfArity ``Or 2 then
+          if let some (vi, vs) ← finiteDisj xs hyp then
+            disjs := disjs.push (Json.mkObj [("var", toJson vi), ("values", toJson vs), ("hyp", toJson i)])
+      return Json.mkObj [
+        ("id", toJson tag.getString),
+        ("polynomials", toJson rows),
+        ("divides", toJson divs),
+        ("inequalities", toJson ineqs),
+        ("disequalities", toJson diseqs),
+        ("nonzeros", toJson nonzeros),
+        ("disjunctions", toJson disjs),
+        ("int_vars", toJson intVars)
+      ]
   logInfo m!"POLYNOMIALS {row.compress}"
 
 elab "#probe " tag:str d:num seed:(adynatosSeed)* " : " t:term : command => do

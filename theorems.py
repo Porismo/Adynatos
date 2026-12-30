@@ -187,6 +187,15 @@ def _steps_modules(seeds):
         modules.append('Integrality')
     if 'coupled' in methods:
         modules.append('Coupled')
+    if methods & {'algebraic_cert', 'lrat', 'compose_andor'}:
+        modules.append('AlgebraicCert')
+    if 'lrat' in methods:
+        modules.append('Lrat')
+    if 'descent2' in methods:
+        modules.append('Descent2')
+    if 'reciprocity' in methods:
+        modules.extend(['CubeSymbol', 'SplitNorm', 'QuadraticIdentity', 'Reciprocity'])
+    modules = list(dict.fromkeys(modules))
     return modules, used, methods
 
 
@@ -217,6 +226,16 @@ def propose(cases, src, compile_one, imports):
                 seed = compose.pulled(rec['polynomials'], registry.TYPED)
                 if seed:
                     steps = [(seed, registry.BY_NAME[seed['method']].module)]
+                else:
+                    # Try the full-context AND/OR solver (transforms + splits + all leaf engines).
+                    seed = compose.discover_context(rec, registry.METHODS)
+                    if seed:
+                        inner_steps = [
+                            (s, registry.BY_NAME[s['method']].module)
+                            for s in compose.leaves(seed)
+                            if s.get('method') not in ('algebraic_cert', 'lrat') and 'plan' in s
+                        ]
+                        steps = inner_steps + [(seed, compose)]
         for step, module in steps:
             prop, proof = module.emit(step['poly'], step['variables'], step['plan'])
             if prop not in definitions:

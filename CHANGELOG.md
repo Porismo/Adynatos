@@ -6,6 +6,13 @@ What changed, newest first. Dates are those of the merge.
 
 ## Unreleased
 
+### 2026-12-30
+
+- Extended `lean/Probe.lean` to extract full integer constraint contexts (`inequalities`, `disequalities`, `nonzeros`, `disjunctions`, `int_vars`) up to reflection depth 32, added an arbitrary-variable/arbitrary-degree sparse polynomial module (`engine/poly.py`), and generalized `engine/compose.py` into a full-context AND/OR solver (elimination, translation, unimodular shear, disjunction/product/divisor/interval/sign/residue splits) composing with all leaf engines.
+- Added the certified algebraic and ILP engine (`lean/AlgebraicCert.lean`, `engine/algebraic_cert.py`): exact rational two-phase simplex Farkas proofs, Chvátal–Gomory rounding cuts, integer branch-and-bound, exact LDLᵀ SOS / Positivstellensatz refutations and bounding boxes, and degree-bounded Buchberger Nullstellensatz over arbitrary variables.
+- Added a kernel-checked SAT/LRAT backend (`lean/Lrat.lean`, `engine/lrat.py`, `adynatos lrat` CLI): pure-Python CDCL with 1-UIP learning and verified RUP + deletion LRAT proof logging checked by `decide +kernel` (zero `native_decide`, zero extra axioms), covering CNF, graph $k$-coloring, pigeonhole, and SOS/box-bounded integer systems.
+- Added certified 2-descent (`lean/Descent2.lean`, `engine/descent2.py`) settling 8 of 10 `quartic_*` benchmarks in `benchmarks/transfer100.json` via Fermat's right-triangle theorem, Sophie Germain factorization, Pythagorean 2-descent, and kernel-checked local obstructions; added generalized cubic ($d \in \{2, -2, 4, -4\}$) and Gauss quartic ($d \in \{2, 8\}$) reciprocity (`lean/Reciprocity.lean`, `engine/reciprocity.py`); and extended `quadratic_identity` to degree-3 cubics and quadratic-in-$y$ curves (`sum_pos`), settling `t73_r3c3` (Table 7.3 18/18), `t75_r3c2`, `t75_r3c3`, and `t75_r4c1`.
+
 ### 2026-12-29
 
 - `theorems.py` now caches the five static search `.olean` modules (`AdynatosCatalogue`, `AdynatosResidues`, `AdynatosForward`, `AdynatosRules` and `Probe`) under `ADYNATOS_CACHE_DIR` / `$XDG_CACHE_HOME/adynatos/oleans` keyed by Lean version, source hashes and imported Mathlib `.olean` fingerprints (disable with `ADYNATOS_NO_CACHE=1`), cutting repeated search cold-start time without affecting saved sources or `recheck.py --rebuild`.

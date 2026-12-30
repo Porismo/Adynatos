@@ -161,7 +161,7 @@ def reduce_y(num, F):
 # The curve.
 def curve(poly):
     """(x, y, sigma, F) with F = sigma*poly = y^3 + a(x)*y^2 + b(x)*y + c(x), where c has
-    degree n >= 4 and no term has a higher degree in x."""
+    degree n >= 3 and no term has a higher degree in x."""
     vs = sorted({v for t in poly for v in t})
     if len(vs) != 2:
         return None
@@ -180,6 +180,62 @@ def curve(poly):
             continue
         sigma = top[0][1]
         return xv, yv, sigma, {k: sigma * c for k, c in F.items()}
+    return None
+
+
+def cubic_curve(poly):
+    """(x, y, sigma, F) with F = sigma*poly = y^3 + a(x)*y^2 + b(x)*y + c(x), degree n == 3 in x."""
+    vs = sorted({v for t in poly for v in t})
+    if len(vs) != 2:
+        return None
+    for yv in vs:
+        xv = vs[1] if yv == vs[0] else vs[0]
+        F = {}
+        for t, c in poly.items():
+            k = (t.count(xv), t.count(yv))
+            F[k] = F.get(k, 0) + c
+        F = {k: c for k, c in F.items() if c}
+        top = [(k, c) for k, c in F.items() if k[1] >= 3]
+        if len(top) != 1 or top[0][0] != (0, 3) or abs(top[0][1]) != 1:
+            continue
+        n = max(i for i, _ in F)
+        if n != 3 or (n, 0) not in F:
+            continue
+        sigma = top[0][1]
+        return xv, yv, sigma, {k: sigma * c for k, c in F.items()}
+    return None
+
+
+def quad_curve(poly):
+    """(x, y, A, B_x, C_x, D_x, F_orig) for a quadratic-in-y curve A*y^2 + B(x)*y + C(x) = 0
+    with A != 0 and degree in x >= 3, normalized to Z^2 = D(x) via Z = 2*A*y + B(x)."""
+    vs = sorted({v for t in poly for v in t})
+    if len(vs) != 2:
+        return None
+    for yv in vs:
+        xv = vs[1] if yv == vs[0] else vs[0]
+        F = {}
+        for t, c in poly.items():
+            k = (t.count(xv), t.count(yv))
+            F[k] = F.get(k, 0) + c
+        F = {k: c for k, c in F.items() if c}
+        max_y = max(j for _, j in F)
+        if max_y != 2:
+            continue
+        top = [(k, c) for k, c in F.items() if k[1] == 2]
+        if len(top) != 1 or top[0][0] != (0, 2):
+            continue
+        n = max(i for i, _ in F)
+        if n < 3:
+            continue
+        A = top[0][1]
+        cs = as_y(F)
+        B = cs[1] if len(cs) > 1 else []
+        C = cs[0] if len(cs) > 0 else []
+        D = add(mul(B, B), scale(C, -4 * A))
+        if len(D) < 4:
+            continue
+        return xv, yv, A, B, C, D, F
     return None
 
 
