@@ -1,4 +1,6 @@
 """A linked pair of quadratic identities on a cubic curve in y, and the Hilbert symbol of its values."""
+from decimal import Decimal
+from fractions import Fraction
 from itertools import product
 import json
 from math import gcd
@@ -25,10 +27,16 @@ H1, H2 = (-1, [1, 2]), (-2, [8, -5])
 # No curves of the paper. x^4 + x^2 + x + y^3 + y^2 - xy + 1 = 0: both values of its pair are
 # negative, so the symbol at infinity is -1, and no odd prime is left.
 NEGATIVE = {'aaaa': 1, 'aa': 1, 'a': 1, 'bbb': 1, 'bb': 1, 'ab': -1, '': 1}
-# x^4 + y^3 - 2y - 3 = 0: the symbol is -1 at 3, read modulo 27.
-THREE = {'aaaa': 1, 'bbb': 1, 'b': -2, '': -3}
+# x^4 + x^2 + y^3 - y^2 + xy + 3 = 0: the symbol is -1 at 3, read modulo 9, and 3 is the one
+# odd prime.
+THREE = {'aaaa': 1, 'aa': 1, 'bbb': 1, 'bb': -1, 'ab': 1, '': 3}
 # x^4 + 2x + y^3 - y^2 + xy - 2y + 5 = 0: the symbol is -1 at 2, read modulo 32.
 TWO = {'aaaa': 1, 'a': 2, 'bbb': 1, 'bb': -1, 'ab': 1, 'b': -2, '': 5}
+# x^4 + y^3 - 2y - 3 = 0: the symbol is -1 at 2, read modulo 16, and 13 and 23 are left. Its
+# search meets 300 square roots modulo a norm, some with coefficients near 4,000 over 689.
+# Rounded from the roots of the norm in floats, 78 of them were lost and two machines found
+# two different pairs.
+EXACT = {'aaaa': 1, 'bbb': 1, 'b': -2, '': -3}
 # x^4 - 2x^2 - 2x + y^3 - 2y^2 + y = 0 has the point (0, 1), and -y + 6x^2 + 2x + 4 and -y + 2
 # are a complete pair on it.
 POINT = {'aaaa': 1, 'aa': -2, 'a': -2, 'bbb': 1, 'bb': -2, 'b': 1}
@@ -99,9 +107,9 @@ class Pairs(unittest.TestCase):
     def test_authors_pair(self):
         F = curve(LINKED)
         plan = linked.certificate(F, linked.parts(F), H1, H2)
-        # d1 = -3*H2 and d2 = 3*H1, with U1 = 3x^2 + 12x + 3 up to sign and V1 = 1.
+        # d1 = -3*H2 and d2 = 3*H1, with U1 = 3x^2 + 12x + 3 and V1 = 1.
         self.assertEqual(plan['c'], [-3, 3])
-        self.assertEqual((plan['R'][0], plan['C'][0]), ([-9, -36, -9], [3]))
+        self.assertEqual((plan['R'][0], plan['C'][0]), ([9, 36, 9], [3]))
         # The Bezout constants are 3 and 84 and the cross constant is 3*37^2, so the symbol is
         # 1 outside 2, 3, 7 and 37. It is -1 at 3 and 1 at the other three and at infinity.
         self.assertEqual((plan['N'], plan['cross']), ([3, -84], -9 * 3 * 37 ** 2))
@@ -152,8 +160,9 @@ class Pairs(unittest.TestCase):
         self.assertEqual(plan['c'], [3, -3])
         self.assertEqual(plan['local'], [[2, 3, 1], [3, 2, -1], [7, 1, 1], [37, 1, 1]])
         for poly, c, local, inf in ((NEGATIVE, [2, 2], [[2, 5, 1]], -1),
-                                    (THREE, [-6, -3], [[2, 3, 1], [3, 3, -1]], 1),
-                                    (TWO, [-2, 2], [[2, 5, -1], [5, 1, 1], [7, 1, 1]], 1)):
+                                    (THREE, [-1, 3], [[2, 3, 1], [3, 2, -1]], 1),
+                                    (TWO, [-2, 2], [[2, 5, -1], [5, 1, 1], [7, 1, 1]], 1),
+                                    (EXACT, [-1, 2], [[2, 4, -1], [13, 1, 1], [23, 1, 1]], 1)):
             plan = linked.search(curve(poly))
             self.assertEqual((plan['c'], plan['local'], plan['inf']), (c, local, inf))
             total = inf
@@ -161,9 +170,18 @@ class Pairs(unittest.TestCase):
                 total *= eps
             self.assertEqual(total, -1)
 
+    def test_same_pair_on_every_machine(self):
+        # The search reads the roots of a norm in floats only to start from. Their order and
+        # their last digits, which differ from one machine to the next, change no plan.
+        real = linked.roots
+        for poly in (LINKED, EXACT):
+            plan = linked.search(curve(poly))
+            with mock.patch.object(linked, 'roots', lambda p: [w * (1 + 3e-13) + 2e-13j for w in real(p)][::-1]):
+                self.assertEqual(linked.search(curve(poly)), plan)
+
     def test_soluble_controls(self):
         # Without its constant each curve has the point (0, 0), and no pair is left.
-        for poly in (LINKED, NEGATIVE, THREE, TWO):
+        for poly in (LINKED, NEGATIVE, THREE, TWO, EXACT):
             self.assertIsNone(linked.search(curve(soluble(poly))))
         # The pair of the authors has no identity there.
         F = curve(soluble(LINKED))
@@ -198,6 +216,62 @@ class Pairs(unittest.TestCase):
         self.assertIsNone(linked.search(quintic))
         cubic = {'aaa': 1, 'ab': 1, 'bbb': 1, 'bb': 1, '': -3}
         self.assertIsNone(linked.discover([compose.tree(cubic, {'a': 0, 'b': 1})]))
+
+    def test_square_roots(self):
+        def exact(r, h, found):
+            for gamma, U in found:
+                self.assertEqual(linked.divmod_(linked.add(linked.mul(U, U), linked.scale(h, gamma), -1), r)[1], [])
+                self.assertGreater(U[-1], 0)
+            self.assertEqual(found, sorted(found, key=lambda root: (abs(root[0]), root[0] < 0, root[1])))
+        # Modulo x^2 - 2, 3^2 = 3*3 and (3x)^2 = 6*3. Modulo (x^2 - 1)(x^2 - 4) the number 1
+        # has a square root for each choice of signs at the four roots: eight up to sign.
+        self.assertEqual(linked.square_roots([-2, 0, 1], [3]), [(3, [3]), (6, [0, 3])])
+        self.assertEqual(linked.square_roots([-2, 0, 1], [3], {6, -3}), [(6, [0, 3])])
+        split = linked.square_roots([4, 0, -5, 0, 1], [1])
+        self.assertEqual(len(split), 8)
+        self.assertIn((1, [1]), split)
+        exact([4, 0, -5, 0, 1], [1], split)
+        # A root modulo a norm of degree six, from the search of EXACT. Rounded from the
+        # roots of the norm in floats it is lost.
+        r, h = [-1860618, 0, 2723100, 0, -1328401, 0, 216000], [-122, 0, 60]
+        U = [Fraction(52480, 13), 0, Fraction(-2685603, 689), 0, Fraction(648000, 689)]
+        found = linked.square_roots(r, h)
+        self.assertEqual(found, [(1, U)])
+        exact(r, h, found)
+        # h = x^2 - 2 divides this norm, also from that search, so a square root of h is 0 at
+        # two of the six roots. U is then a multiple of h, and is read at the other four.
+        shared = ([-24, 0, -8, 0, 8, 0, 1], [-2, 0, 1])
+        both = [(-2, [-2, 0, Fraction(2, 3), 0, Fraction(1, 6)]), (-26, [-6, 0, Fraction(8, 3), 0, Fraction(1, 6)])]
+        self.assertEqual(linked.square_roots(*shared), both)
+        # The same at the root 0, where no size tells a zero of h from a root that is only
+        # near: shared with h = 11x^2 and with x^2, and not shared with 1, which has sixteen
+        # square roots modulo x(x^2 - 1)(x^2 - 4). A multiple of r has none but 0.
+        self.assertEqual(linked.square_roots([0, -2, -1, 1, 1], [0, 0, 11]), [(11, [0, 11])])
+        self.assertEqual(linked.square_roots([0, 4, 0, -5, 0, 1], [0, 0, 1]), [(1, [0, *V]) for _, V in split])
+        sixteen = linked.square_roots([0, 4, 0, -5, 0, 1], [1])
+        self.assertEqual(len(sixteen), 16)
+        exact([0, 4, 0, -5, 0, 1], [1], sixteen)
+        self.assertEqual(linked.square_roots([4, 0, -5, 0, 1], [4, 0, -5, 0, 1]), [])
+        self.assertEqual(linked.square_roots([4, 0, -5, 0, 1], []), [])
+        # The float roots only say where the refinement starts: their order and their last
+        # digits change nothing. Nor do the digits kept or the test of closeness.
+        real = linked.roots
+        for order in (lambda z: z[::-1], lambda z: z[2:] + z[:2], lambda z: [w * (1 + 3e-13) + 2e-13j for w in z]):
+            with mock.patch.object(linked, 'roots', lambda p: order(real(p))):
+                self.assertEqual(linked.square_roots(r, h), found)
+                self.assertEqual(linked.square_roots([4, 0, -5, 0, 1], [1]), split)
+                self.assertEqual(linked.square_roots(*shared), both)
+        for digits, near in ((50, -25), (160, -120)):
+            with mock.patch.multiple(linked, DIGITS=digits, NEAR=Decimal(10) ** near):
+                self.assertEqual(linked.square_roots(r, h), found)
+                self.assertEqual(linked.square_roots(*shared), both)
+        # Nothing is read from a norm with a repeated root, from roots that fall together, or
+        # when the arithmetic fails.
+        self.assertEqual(linked.square_roots([1, 2, 1], [1, 1]), [])
+        with mock.patch.object(linked, 'roots', lambda p: [real(p)[0]] * 6):
+            self.assertEqual(linked.square_roots(r, h), [])
+        with mock.patch.object(linked, 'roots', side_effect=ZeroDivisionError):
+            self.assertEqual(linked.square_roots(r, h), [])
 
     def test_seed_squares(self):
         F = curve(LINKED)
@@ -295,7 +369,7 @@ class LastResort(unittest.TestCase):
         # A curve with a small integer point has no proof, so it is not searched: the check
         # of the identity search comes first.
         with mock.patch.object(linked, 'search', side_effect=AssertionError('searched')):
-            for poly in (soluble(LINKED), soluble(NEGATIVE), soluble(THREE), soluble(TWO), POINT):
+            for poly in (*map(soluble, (LINKED, NEGATIVE, THREE, TWO, EXACT)), POINT):
                 self.assertIsNone(linked.discover([compose.tree(poly, {'a': 0, 'b': 1})]))
         # A curve without one is searched.
         with mock.patch.object(linked, 'search', return_value=None) as searched:
@@ -407,32 +481,35 @@ class LinkedProofs(unittest.TestCase):
     def test_each_place(self):
         # The symbol -1 at infinity with no odd prime, at 3 and at 2, with the identity search
         # switched off so that each claim comes to the pair. The signs need G and the norm at
-        # one x, and a fibre with no point modulo 2, 3 or 5. The second claim names the cubic
+        # one x, and a fibre with no point modulo 2, 3 or 5. The last claim names the cubic
         # variable first, so its step has y = a and x = b.
         self.addCleanup(setattr, identity, 'search', identity.search)
         identity.search = lambda F, budget=None: None
         cases = {
             'negative': '∀ x y : ℤ, x^4+x^2+x+y^3+y^2-x*y+1 = 0 → False',
-            'three': '∀ x y : ℤ, y^3-2*y = 3-x^4 → False',
+            'three': '∀ x y : ℤ, x^4+x^2+y^3-y^2+x*y+3 = 0 → False',
             'two': '∀ x y : ℤ, x^4+2*x+y^3-y^2+x*y-2*y+5 = 0 → False',
+            'exact': '∀ x y : ℤ, y^3-2*y = 3-x^4 → False',
             # Witness (0, 0) for each.
             'negative_control': '∀ x y : ℤ, x^4+x^2+x+y^3+y^2-x*y = 0 → False',
-            'three_control': '∀ x y : ℤ, y^3-2*y = -x^4 → False',
+            'three_control': '∀ x y : ℤ, x^4+x^2+y^3-y^2+x*y = 0 → False',
             'two_control': '∀ x y : ℤ, x^4+2*x+y^3-y^2+x*y-2*y = 0 → False',
+            'exact_control': '∀ x y : ℤ, y^3-2*y = -x^4 → False',
         }
         with tempfile.TemporaryDirectory() as tmp:
             report = search(cases, 3, Path(tmp) / 'proofs')
         self.assertEqual((report['lean'], report['nanoda']), ('PASS', 'PASS'))
         results = report['results']
-        for key, inf, local in (('negative', -1, [[2, 5, 1]]), ('three', 1, [[2, 3, 1], [3, 3, -1]]),
-                                ('two', 1, [[2, 5, -1], [5, 1, 1], [7, 1, 1]])):
+        for key, inf, local in (('negative', -1, [[2, 5, 1]]), ('three', 1, [[2, 3, 1], [3, 2, -1]]),
+                                ('two', 1, [[2, 5, -1], [5, 1, 1], [7, 1, 1]]),
+                                ('exact', 1, [[2, 4, -1], [13, 1, 1], [23, 1, 1]])):
             self.assertEqual(results[key]['status'], 'PROVED')
             self.assertEqual(results[key]['seed']['method'], 'linked_identity')
             plan = results[key]['seed']['plan']
             self.assertEqual((plan['inf'], plan['local']), (inf, local))
             self.assertNotEqual(results[key + '_control']['status'], 'PROVED')
         self.assertEqual(results['negative']['seed']['plan']['primes'], [])
-        plan = results['three']['seed']['plan']
+        plan = results['exact']['seed']['plan']
         self.assertEqual((plan['x'], plan['y']), ('b', 'a'))
 
     def test_false_symbols_fail_in_lean(self):

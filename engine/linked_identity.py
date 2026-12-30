@@ -24,10 +24,10 @@ partners are sought in the pencil lam*P + mu*W, where the identity of the seed h
 construction, and the Legendre symbols of W at the points of the curve modulo small
 primes screen the pencil before any identity is computed.
 """
-import cmath
+from decimal import Decimal, localcontext
 from fractions import Fraction
 from itertools import combinations, product
-from math import gcd, isqrt, lcm, prod
+from math import gcd, isfinite, isqrt, lcm, prod
 
 import dilation
 import exhaustive
@@ -51,7 +51,6 @@ from curve_forms import (
     parts,
     peval,
     pgcd,
-    rational,
     reduce_y,
     roots,
     scale,
@@ -71,8 +70,10 @@ MAX_PRIME = 10 ** 12
 # The squarefree gamma tried in U^2 = gamma*h, as the identity search takes its d.
 GAMMAS = sorted(prod(c) for k in range(len(UNITS) + 1) for c in combinations(UNITS, k))
 CLASSES = [s * g for g in GAMMAS for s in (1, -1)]
-DENOMINATOR = 5000   # of a coefficient of U read off a float
-TOLERANCE = 1e-11
+_GAMMAS = frozenset(GAMMAS)
+DENOMINATOR = 5000   # of a coefficient of a square root U modulo a norm
+DIGITS = 100         # of the complex roots of a norm, so that no rounding depends on the machine
+NEAR = Decimal(10) ** -40   # a number this near zero or a fraction is taken for it
 SEED = 5             # largest height of a seed line
 SQUARE = 8           # largest height of the U of a seed
 PENCIL = 3           # largest |lam| and |mu| of a partner lam*P + mu*W
@@ -147,51 +148,155 @@ def local_symbol(F, p, A, B, TA, TB, limit=SCAN):
 
 
 # The two identities of a pair.
-def _interpolate(zs, vs):
-    """The complex polynomial of degree below len(zs) with the values vs at zs."""
-    out = [0j] * len(zs)
+def _dec(c):
+    return Decimal(c.numerator) / c.denominator
+
+
+def _times(u, v):
+    return u[0] * v[0] - u[1] * v[1], u[0] * v[1] + u[1] * v[0]
+
+
+def _over(u, v):
+    n = v[0] * v[0] + v[1] * v[1]
+    return (u[0] * v[0] + u[1] * v[1]) / n, (u[1] * v[0] - u[0] * v[1]) / n
+
+
+def _at(p, z):
+    """The value at the complex z of a polynomial with real coefficients."""
+    out = (p[-1], Decimal(0))
+    for c in reversed(p[:-1]):
+        out = _times(out, z)
+        out = (out[0] + c, out[1])
+    return out
+
+
+def _sqrt(w):
+    """A complex square root of w."""
+    m = (w[0] * w[0] + w[1] * w[1]).sqrt()
+    if not m:
+        return w
+    if w[0] >= 0:
+        s = ((m + w[0]) / 2).sqrt()
+        return s, w[1] / (2 * s)
+    s = ((m - w[0]) / 2).sqrt()
+    return abs(w[1]) / (2 * s), (s if w[1] >= 0 else -s)
+
+
+def _refined(r):
+    """The complex roots of r in the precision of the context: Newton steps from the roots
+    in floats, which only say where to start, and one more step after the step that
+    settles. None when a root does not settle or two of them fall together."""
+    p = [_dec(c) for c in r]
+    dp = [k * c for k, c in enumerate(p)][1:]
+    out = []
+    for z in roots(r):
+        if not (isfinite(z.real) and isfinite(z.imag)):
+            return None
+        z, settled = (Decimal(z.real), Decimal(z.imag)), False
+        for _ in range(12):
+            slope = _at(dp, z)
+            if not (slope[0] or slope[1]):
+                return None
+            step = _over(_at(p, z), slope)
+            z = (z[0] - step[0], z[1] - step[1])
+            if settled:
+                break
+            settled = abs(step[0]) + abs(step[1]) <= NEAR * (1 + abs(z[0]) + abs(z[1]))
+        else:
+            return None
+        if any(abs(z[0] - w[0]) + abs(z[1] - w[1]) <= NEAR * (1 + abs(z[0]) + abs(z[1])) for w in out):
+            return None
+        out.append(z)
+    return out
+
+
+def _read(rest, g, h, gammas):
+    """The (gamma, U) that the roots of `rest` give, in the precision of the context and
+    before any exact check: U = g*V, with V read at those roots."""
+    zs = _refined(rest)
+    if zs is None:
+        return set()
+    zero, one = (Decimal(0), Decimal(0)), (Decimal(1), Decimal(0))
+    hd, gd = [_dec(c) for c in h], [_dec(c) for c in g]
+    # The Lagrange basis at the roots, each member times a square root of h over g there.
+    basis = []
     for i, zi in enumerate(zs):
-        num, den = [1 + 0j], 1 + 0j
+        num, den = [one], one
         for j, zj in enumerate(zs):
             if j != i:
-                num = [a - zj * b for a, b in zip([0j] + num, num + [0j])]
-                den *= zi - zj
-        for k, c in enumerate(num):
-            out[k] += vs[i] * c / den
+                low = [_times(zj, c) for c in num] + [zero]
+                num = [(a[0] - b[0], a[1] - b[1]) for a, b in zip([zero] + num, low)]
+                den = _times(den, (zi[0] - zj[0], zi[1] - zj[1]))
+        weight = _over(_sqrt(_at(hd, zi)), _times(den, _at(gd, zi)))
+        basis.append([_times(c, weight) for c in num])
+    out = set()
+    for signs in product((1, -1), repeat=len(zs) - 1):
+        signed = list(zip((1,) + signs, basis))
+        V = [(sum(s * b[k][0] for s, b in signed), sum(s * b[k][1] for s, b in signed))
+             for k in range(len(zs))]
+        S = [zero] * (len(V) + len(gd) - 1)
+        for a, c in enumerate(gd):
+            for b, v in enumerate(V):
+                S[a + b] = (S[a + b][0] + c * v[0], S[a + b][1] + c * v[1])
+        size = max(abs(c[0]) + abs(c[1]) for c in S)
+        for part, sgn in ((0, 1), (1, -1)):
+            if any(abs(c[1 - part]) > NEAR * size for c in S):
+                continue
+            vals = [c[part] for c in S]
+            t = max(vals, key=abs) ** 2
+            # t = (p/q)^2/|gamma| for a squarefree gamma and a q up to DENOMINATOR.
+            T = Fraction(t).limit_denominator(DENOMINATOR ** 2 * GAMMAS[-1])
+            if abs(_dec(T) - t) > NEAR * t:
+                continue
+            gamma = square_class(T, GAMMAS[-1])
+            if gamma not in _GAMMAS or (gammas is not None and sgn * gamma not in gammas):
+                continue
+            root, U = Decimal(gamma).sqrt(), []
+            for v in vals:
+                fr = Fraction(v * root).limit_denominator(DENOMINATOR)
+                if abs(_dec(fr) - v * root) > NEAR * max(1, abs(v * root)):
+                    break
+                U.append(fr)
+            else:
+                if U := trim(U):
+                    out.add((sgn * gamma, tuple(-c for c in U) if U[-1] < 0 else tuple(U)))
     return out
 
 
 def square_roots(r, h, gammas=None):
     """Every (gamma, U) with U^2 = gamma*h modulo r, for gamma in GAMMAS of either sign, or
-    in `gammas` when given, and a rational U of degree below that of r.
+    in `gammas` when given, and a rational U of degree below that of r whose coefficients
+    have denominators up to DENOMINATOR. U has a positive leading coefficient, and the
+    list is in a fixed order.
 
-    A square root of h modulo r takes a square root of h at each root of r. The choices of
-    signs that give a real or an imaginary polynomial are tried with each gamma, and exact
-    division checks the rational polynomial that the coefficients round to."""
-    if len(r) < 3 or len(pgcd(r, deriv(r))) != 1:
+    A square root of h modulo r takes a square root of h at each root of r. Each choice of
+    signs gives a complex polynomial S with S^2 = h modulo r, and U is S times a square
+    root of gamma. So S is real for a positive gamma and imaginary for a negative one, and
+    the square of a coefficient of S is a fraction whose square class is that of gamma.
+    Where h vanishes at a root of r so does S: S = g*V for the gcd g of r and h, and V is
+    read at the other roots.
+
+    Nothing here may depend on the floating point of the machine, or two machines would
+    find different pairs for one curve. The gcd is exact, the roots are taken to DIGITS
+    digits, a number is rounded to a fraction only when it lies within NEAR of one, and
+    exact division checks each U."""
+    r, h = trim(list(r)), trim(list(h))
+    if len(r) < 3 or not h or len(pgcd(r, deriv(r))) != 1:
         return []
-    zs = roots(r)
-    base = [cmath.sqrt(peval(h, z)) for z in zs]
-    found = []
-    for signs in product((1, -1), repeat=len(zs) - 1):
-        co = _interpolate(zs, [base[0]] + [s * b for s, b in zip(signs, base[1:])])
-        top = max(co, key=abs)
-        t = top * top
-        if abs(t.imag) > 1e-8 * abs(t):
-            continue
-        for g in GAMMAS:
-            gamma = g if t.real > 0 else -g
-            if gammas is not None and gamma not in gammas:
-                continue
-            fac = cmath.sqrt(gamma)
-            if rational(top * fac, DENOMINATOR, TOLERANCE) is None:
-                continue
-            U = [rational(c * fac, DENOMINATOR, TOLERANCE) for c in co]
-            if None in U:
-                continue
-            if not divmod_(add(mul(U, U), scale(h, gamma), -1), r)[1]:
-                found.append((gamma, trim(U)))
-    return found
+    g = pgcd(r, h)
+    rest = divmod_(r, g)[0] if len(g) > 1 else r
+    if len(rest) < 2:
+        return []
+    try:
+        with localcontext() as context:
+            context.prec = DIGITS
+            read = _read(rest, g, h, gammas)
+    except ArithmeticError:
+        # A freak of the arithmetic, such as a division by zero among the float roots, must
+        # not stop a batch of claims. Nothing is read then.
+        return []
+    return [(gamma, list(U)) for gamma, U in sorted(read, key=lambda key: (abs(key[0]), key[0] < 0, key[1]))
+            if not divmod_(add(mul(list(U), list(U)), scale(h, gamma), -1), r)[1]]
 
 
 def _scale(den):
