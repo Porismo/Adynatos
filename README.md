@@ -14,7 +14,7 @@ The search finds the arguments these problems need:
 - **Algebraic & ILP certificates.** Exact rational Farkas, Chvátal–Gomory rounding cuts and branch-and-bound ([`AlgebraicCert.lean`](lean/AlgebraicCert.lean)), exact LDLᵀ sums of squares and Positivstellensatz bounding boxes, and degree-bounded Buchberger Nullstellensatz refutations over arbitrary variables and degrees.
 - **Kernel-checked SAT/LRAT.** Pure-Python CDCL with 1-UIP conflict learning and verified LRAT (RUP + deletion) proof logs checked by [`Lrat.lean`](lean/Lrat.lean) via `decide +kernel` for finite combinatorics, graph coloring, pigeonhole and SOS-bounded integer systems.
 - **Full-context AND/OR composition.** [`compose.py`](engine/compose.py) reads full constraint contexts (equations, inequalities, disequalities, finite disjunctions) via [`Probe.lean`](lean/Probe.lean) and composes eliminations, translations, unimodular shears and finite residue/sign/divisor/interval splits with every leaf engine.
-- **Certified 2-descent and higher reciprocity.** [`Descent2.lean`](lean/Descent2.lean) certifies covering-space 2-descent on quartics $A(x^4 - y^4) = B z^4$ via Fermat's right-triangle theorem, Sophie Germain factorization, Pythagorean 2-descent and local obstructions; [`Reciprocity.lean`](lean/Reciprocity.lean) proves generalized cubic ($d \in \{2, -2, 4, -4\}$) and Gauss quartic ($d \in \{2, 8\}$) reciprocity obstructions.
+- **Certified 2-descent and higher reciprocity.** [`Descent2.lean`](lean/Descent2.lean) certifies covering-space 2-descent on quartics $A(x^4 - y^4) = B z^4$ via Fermat's right-triangle theorem, Sophie Germain factorization, Pythagorean 2-descent and local obstructions; [`Reciprocity.lean`](lean/Reciprocity.lean) and [`QuarticReciprocity.lean`](lean/QuarticReciprocity.lean) prove generalized cubic ($d \in \{2, -2, 4, -4\}$) and standalone Gauss quartic ($d \in \{2, 8\}$) reciprocity obstructions.
 - **Quadratic identities.** On cubic curves $y^3+a(x)y^2+b(x)y+c(x)=0$ (including degree-3 cubics) and quadratic-in-$y$ curves $Ay^2+B(x)y+C(x)=0$, [the identity search](docs/reference.md#quadratic-identities-on-cubic-curves) finds $HT=U^2+dV^2$ from the equation alone. It settles [21 of the 30 curves](https://github.com/Porismo/Adynatos-research/blob/main/known/open34-pairs/README.md) of the held-out test below, rerun as a known set.
 - **Known theorems.** When a claim follows from mathlib, the search chains [15,627 theorems](docs/reference.md#coverage) and reports the lemmas it used.
 
@@ -94,7 +94,7 @@ The first command takes a minute or two and reports `"problem": "PROVED"`. The p
 
 Run each script with `lake env python3 -BS` from the repository root. With the package installed, `lake env adynatos manifest FILE --out DIR` runs the same script from your own Lake package, and likewise for the others. See [the reference](docs/reference.md#run-the-engine-from-your-own-package).
 
-**Full documentation:** [Guide](docs/guide.md) · [Reference](docs/reference.md) · [All pages](docs/README.md)
+**Full documentation:** [Guide](docs/guide.md) · [Reference](docs/reference.md) · [Performance Rubric](docs/performance-rubric.md) · [All pages](docs/README.md)
 
 ## Help
 

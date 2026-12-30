@@ -551,10 +551,58 @@ def lineup(top=40):
             count += 1
 
 
+def _has_small_cubic_point(F, radius=12):
+    """Fast `< 0.1 ms` small-box integer-root screen for `y^3 + a(x)*y^2 + b(x)*y + c(x) = 0`.
+
+    Only called on plain curve dicts (never on `Given` sublattice wrappers, where off-lattice
+    points of the image curve may exist). Eliminates multi-minute searches on solvable controls.
+    """
+    a, b, c = parts(F)
+    for x in range(-radius, radius + 1):
+        ax, bx, cx = peval(a, x), peval(b, x), peval(c, x)
+        if cx == 0:
+            return True
+        if ax == 0 and bx == 0:
+            t = abs(cx)
+            r = round(t ** (1 / 3))
+            for cand in (r - 1, r, r + 1):
+                if cand > 0 and cand * cand * cand == t:
+                    return True
+            continue
+        for y in range(-12, 13):
+            if y and cx % y == 0 and ((y + ax) * y + bx) * y + cx == 0:
+                return True
+        ac = abs(cx)
+        if ac <= 4096:
+            lim = isqrt(ac)
+            for d in range(13, lim + 1):
+                if ac % d == 0:
+                    for y in (d, -d, ac // d, -(ac // d)):
+                        if ((y + ax) * y + bx) * y + cx == 0:
+                            return True
+    return False
+
+
+def _has_small_quad_point(A, B, C, radius=16):
+    """Fast `< 0.1 ms` small-box integer-root screen for `A*y^2 + B(x)*y + C(x) = 0`."""
+    twoA = 2 * A
+    for x in range(-radius, radius + 1):
+        bx, cx = peval(B, x), peval(C, x)
+        disc = bx * bx - 4 * A * cx
+        if disc < 0:
+            continue
+        s = isqrt(disc)
+        if s * s == disc and ((-bx + s) % twoA == 0 or (-bx - s) % twoA == 0):
+            return True
+    return False
+
+
 def search(F, budget=None):
     """The first single identity within the budget, or else the first pair of identities
     whose residue classes modulo one prime power together cover every solution. Past the
     first BOTH candidates the search goes on only while it has no pair."""
+    if not isinstance(F, Given) and _has_small_cubic_point(F):
+        return None
     n_deg = max((i for i, _ in F), default=0)
     budget = (BUDGET_DEG3 if n_deg == 3 else BUDGET) if budget is None else budget
     abc = parts(F)
@@ -706,6 +754,8 @@ def search_quad(poly, budget=BUDGET_QUAD):
     if not found:
         return None
     xv, yv, A, B, C, D, F_orig = found
+    if _has_small_quad_point(A, B, C):
+        return None
     # Build `Given` wrapper for the normalized curve `Z^2 - D(x) = 0` restricted to the
     # exact residue classes `(x, (2*A*y + B(x)) % m)` reached by integer solutions of `F_orig`.
     F_norm = b_add({(0, 2): 1}, b_x(scale(D, -1)))
@@ -723,65 +773,65 @@ def search_quad(poly, budget=BUDGET_QUAD):
     given = Given(F_norm)
     given.classes = classes
     tab = table()
-    for tried, cand in enumerate(lineup()):
-        if tried >= budget:
-            break
-        if len(cand) != 2:
-            continue
-        alpha, beta = cand
-        r = add(mul(beta, beta), scale(D, -(alpha * alpha)))
-        mask = allowed(r, tab)
-        if not mask:
-            continue
-        H_z = b_add({(0, 1): alpha}, b_x(beta))
-        ds = tab.members(mask)
-        full = {d for d in ds if residue_plan(given, H_z, d, deepest=True)}
-        if not full:
-            continue
-        for kappa, d, U, V in norm_forms(r):
-            if d not in full or kappa <= 0:
+    tried = 0
+    for h in range(1, REACH + 1):
+        for alpha, beta in _linear(h):
+            if tried >= budget:
+                return None
+            tried += 1
+            r = add(mul(beta, beta), scale(D, -(alpha * alpha)))
+            mask = allowed(r, tab)
+            if not mask:
                 continue
-            sign = None
-            if d > 0:
-                sign = _beta_pos_cert(beta)
-                if sign is None:
+            H_z = b_add({(0, 1): alpha}, b_x(beta))
+            ds = tab.members(mask)
+            full = {d for d in ds if residue_plan(given, H_z, d, deepest=True)}
+            if not full:
+                continue
+            for kappa, d, U, V in norm_forms(r):
+                if d not in full or kappa <= 0:
                     continue
-                sign = dict(sign, kappa=kappa)
-            bz = bezout(U, V)
-            if bz is None:
-                continue
-            E, G_bz, N = bz
-            try:
-                fs = factor(N, max_prime=MAX_PRIME)
-            except ValueError:
-                continue
-            primes = sorted(set(fs))
-            bad = [p for p in primes if p > 2 and negative_symbol(-d, p)]
-            if any(p > LIMIT_P for p in bad):
-                continue
-            # Pull H, T back to `(x, y)` via `Z = 2*A*y + B(x)`!
-            Z_xy = b_add({(0, 1): 2 * A}, b_x(B))
-            H_xy = b_add({k: alpha * c for k, c in Z_xy.items()}, b_x(beta))
-            T0_xy = b_add({k: -alpha * c for k, c in Z_xy.items()}, b_x(beta))
-            T_xy = {k: kappa * c for k, c in T0_xy.items()}
-            # Exact identity check: `H_xy * T_xy - (U^2 + d*V^2) == (-4*A*kappa*alpha^2) * F_orig`.
-            k_const = -4 * A * kappa * alpha * alpha
-            lhs = b_add(b_mul(H_xy, T_xy), b_add(b_x(mul(U, U)), b_x(scale(mul(V, V), d))), -1)
-            rhs = {k: k_const * c for k, c in F_orig.items()}
-            if lhs != rhs:
-                continue
-            if any(common_zero(F_orig, H_xy, T_xy, U, V, p) for p in bad):
-                continue
-            res = residue_plan(given, H_z, d)
-            if res is None:
-                continue
-            plan = dict(
-                H=H_xy, T=T_xy, k={(0, 0): k_const}, U=U, V=V, d=d, kappa=kappa,
-                E=E, G=G_bz, N=N, primes=primes,
-                exponent=max((fs.count(p) for p in primes), default=0),
-                bad=bad, sign=sign, residues=res, tried=tried + 1,
-            )
-            return export(xv, yv, 1, plan)
+                sign = None
+                if d > 0:
+                    sign = _beta_pos_cert(beta)
+                    if sign is None:
+                        continue
+                    sign = dict(sign, kappa=kappa)
+                bz = bezout(U, V)
+                if bz is None:
+                    continue
+                E, G_bz, N = bz
+                try:
+                    fs = factor(N, max_prime=MAX_PRIME)
+                except ValueError:
+                    continue
+                primes = sorted(set(fs))
+                bad = [p for p in primes if p > 2 and negative_symbol(-d, p)]
+                if any(p > LIMIT_P for p in bad):
+                    continue
+                # Pull H, T back to `(x, y)` via `Z = 2*A*y + B(x)`!
+                Z_xy = b_add({(0, 1): 2 * A}, b_x(B))
+                H_xy = b_add({k: alpha * c for k, c in Z_xy.items()}, b_x(beta))
+                T0_xy = b_add({k: -alpha * c for k, c in Z_xy.items()}, b_x(beta))
+                T_xy = {k: kappa * c for k, c in T0_xy.items()}
+                # Exact identity check: `H_xy * T_xy - (U^2 + d*V^2) == (-4*A*kappa*alpha^2) * F_orig`.
+                k_const = -4 * A * kappa * alpha * alpha
+                lhs = b_add(b_mul(H_xy, T_xy), b_add(b_x(mul(U, U)), b_x(scale(mul(V, V), d))), -1)
+                rhs = {k: k_const * c for k, c in F_orig.items()}
+                if lhs != rhs:
+                    continue
+                if any(common_zero(F_orig, H_xy, T_xy, U, V, p) for p in bad):
+                    continue
+                res = residue_plan(given, H_z, d)
+                if res is None:
+                    continue
+                plan = dict(
+                    H=H_xy, T=T_xy, k={(0, 0): k_const}, U=U, V=V, d=d, kappa=kappa,
+                    E=E, G=G_bz, N=N, primes=primes,
+                    exponent=max((fs.count(p) for p in primes), default=0),
+                    bad=bad, sign=sign, residues=res, tried=tried,
+                )
+                return export(xv, yv, 1, plan)
     return None
 
 

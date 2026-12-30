@@ -6,6 +6,7 @@ in Python and translated into a kernel-checked Lean proof using `lean/AlgebraicC
 """
 from collections import Counter
 from fractions import Fraction
+import heapq
 from itertools import product
 from math import floor, gcd, isqrt, lcm
 
@@ -325,6 +326,138 @@ def _extract_direct_gcd_cuts(eqs, ineqs):
     return cuts
 
 
+def _remap_ilp_tree(tree, eq_map, ineq_map, n_eq_out, n_ineq_out):
+    """Remap equation and inequality indices in an ILP proof tree."""
+    kind = tree['kind']
+    if kind == 'const_eq':
+        return dict(kind='const_eq', eq_pos=eq_map[tree['eq_pos']], c=tree['c'])
+    if kind == 'farkas':
+        em = [0] * n_eq_out
+        for i, v in enumerate(tree['eq_mults']):
+            if v:
+                em[eq_map[i]] = v
+        im = [0] * n_ineq_out
+        for j, v in enumerate(tree['ineq_mults']):
+            if v:
+                im[ineq_map[j]] = v
+        return dict(kind='farkas', eq_mults=em, ineq_mults=im, neg_const=tree['neg_const'])
+    if kind == 'cg':
+        cur_ineq_map = dict(ineq_map)
+        cur_n = n_ineq_out
+        new_cuts = []
+        base_in = tree['_base_n']
+        for r, cut in enumerate(tree['cuts']):
+            em = [0] * n_eq_out
+            for i, v in enumerate(cut['eq_mults']):
+                if v:
+                    em[eq_map[i]] = v
+            im = [0] * cur_n
+            for j, v in enumerate(cut['ineq_mults']):
+                if v:
+                    im[cur_ineq_map[j]] = v
+            new_cuts.append(dict(cut, eq_mults=em, ineq_mults=im))
+            cur_ineq_map[base_in + r] = cur_n
+            cur_n += 1
+        child = _remap_ilp_tree(tree['child'], eq_map, cur_ineq_map, n_eq_out, cur_n)
+        return dict(kind='cg', cuts=new_cuts, child=child, _base_n=n_ineq_out) if new_cuts else child
+    if kind == 'branch':
+        base_in = tree['_base_n']
+        sub_map = dict(ineq_map)
+        sub_map[base_in] = n_ineq_out
+        left = _remap_ilp_tree(tree['left'], eq_map, sub_map, n_eq_out, n_ineq_out + 1)
+        right = _remap_ilp_tree(tree['right'], eq_map, sub_map, n_eq_out, n_ineq_out + 1)
+        return dict(kind='branch', var=tree['var'], k=tree['k'], left=left, right=right, _base_n=n_ineq_out)
+    raise ValueError(f'unknown ilp tree node {kind!r}')
+
+
+def _prune_ilp_tree(tree, n_base_ineqs):
+    """Backward support tracing: drop dead CG cuts and compute minimal `(used_eqs, used_ineqs)`."""
+    kind = tree['kind']
+    if kind == 'const_eq':
+        return tree, {tree['eq_pos']}, set()
+    if kind == 'farkas':
+        ue = {i for i, v in enumerate(tree['eq_mults']) if v}
+        ui = {j for j, v in enumerate(tree['ineq_mults']) if v}
+        return tree, ue, ui
+    if kind == 'branch':
+        lt, lue, lui = _prune_ilp_tree(tree['left'], n_base_ineqs + 1)
+        rt, rue, rui = _prune_ilp_tree(tree['right'], n_base_ineqs + 1)
+        ue = lue | rue
+        ui = {j for j in (lui | rui) if j < n_base_ineqs}
+        return dict(kind='branch', var=tree['var'], k=tree['k'], left=lt, right=rt, _base_n=n_base_ineqs), ue, ui
+    if kind == 'cg':
+        cuts = tree['cuts']
+        k = len(cuts)
+        ch, ue, ui = _prune_ilp_tree(tree['child'], n_base_ineqs + k)
+        ue = set(ue)
+        ui = set(ui)
+        keep_flags = [False] * k
+        for r in range(k - 1, -1, -1):
+            if (n_base_ineqs + r) in ui:
+                keep_flags[r] = True
+                cut = cuts[r]
+                for i, v in enumerate(cut['eq_mults']):
+                    if v:
+                        ue.add(i)
+                for j, v in enumerate(cut['ineq_mults']):
+                    if v:
+                        ui.add(j)
+        kept = [cuts[r] for r in range(k) if keep_flags[r]]
+        base_ui = {j for j in ui if j < n_base_ineqs}
+        if len(kept) == k:
+            return dict(kind='cg', cuts=cuts, child=ch, _base_n=n_base_ineqs), ue, base_ui
+        # Remap `ch` and kept cuts to drop dead cut slots cleanly!
+        eq_id = {i: i for i in ue}
+        n_eq_id = (max(ue) + 1) if ue else 0
+        ineq_map = {j: j for j in range(n_base_ineqs)}
+        cur_n = n_base_ineqs
+        new_cuts = []
+        for r in range(k):
+            if not keep_flags[r]:
+                continue
+            cut = cuts[r]
+            im = [0] * cur_n
+            for j, v in enumerate(cut['ineq_mults']):
+                if v:
+                    im[ineq_map[j]] = v
+            new_cuts.append(dict(cut, ineq_mults=im))
+            ineq_map[n_base_ineqs + r] = cur_n
+            cur_n += 1
+        ch_remapped = _remap_ilp_tree(ch, eq_id, ineq_map, n_eq_id, cur_n)
+        if not new_cuts:
+            return ch_remapped, ue, base_ui
+        return dict(kind='cg', cuts=new_cuts, child=ch_remapped, _base_n=n_base_ineqs), ue, base_ui
+    raise ValueError(f'unknown ilp tree node {kind!r}')
+
+
+def _finalize_ilp(eq_indices, ineq_indices, tree):
+    """Prune dead CG cuts and unused equations/inequalities from an ILP proof tree."""
+    pruned, used_e, used_i = _prune_ilp_tree(tree, len(ineq_indices))
+    kept_e = sorted(used_e)
+    kept_i = sorted(used_i)
+    eq_map = {old: new for new, old in enumerate(kept_e)}
+    ineq_map = {old: new for new, old in enumerate(kept_i)}
+    # Ensure every node has `_base_n` set before final remap? `_prune_ilp_tree` set it on all cg/branch!
+    # Wait: if `_prune_ilp_tree` called `_remap_ilp_tree` internally, tag `_base_n` inside `_remap_ilp_tree` too!
+    def _tag_base(node, base_n):
+        k = node['kind']
+        if k == 'cg':
+            node['_base_n'] = base_n
+            _tag_base(node['child'], base_n + len(node['cuts']))
+        elif k == 'branch':
+            node['_base_n'] = base_n
+            _tag_base(node['left'], base_n + 1)
+            _tag_base(node['right'], base_n + 1)
+    _tag_base(pruned, len(ineq_indices))
+    final_tree = _remap_ilp_tree(pruned, eq_map, ineq_map, len(kept_e), len(kept_i))
+    return dict(
+        kind='ilp',
+        eq_indices=[eq_indices[i] for i in kept_e],
+        ineq_indices=[ineq_indices[j] for j in kept_i],
+        tree=final_tree,
+    )
+
+
 def prove_ilp(vars_list, eqs, ineqs, *, max_bb_nodes=MAX_BB_NODES, max_bb_depth=MAX_BB_DEPTH):
     """Prove integer infeasibility of linear `eqs = 0, ineqs >= 0` using Farkas + CG cuts + B&B.
 
@@ -430,7 +563,7 @@ def prove_ilp(vars_list, eqs, ineqs, *, max_bb_nodes=MAX_BB_NODES, max_bb_depth=
     tree = solve_node(ineq_polys, 0)
     if tree is None:
         return None
-    return dict(kind='ilp', eq_indices=eq_indices, ineq_indices=ineq_indices, tree=tree)
+    return _finalize_ilp(eq_indices, ineq_indices, tree)
 
 
 # ---------------------------------------------------------------------------
@@ -617,18 +750,38 @@ def prove_nullstellensatz(eqs, *, max_deg=MAX_GB_DEG, max_basis=MAX_GB_BASIS,
                 rcof_monic = [{mo: c * inv for mo, c in q.items()} for q in rcof]
                 basis.append((r_monic, rcof_monic, lm, Fraction(1)))
 
-    pairs = [(i, j) for i in range(len(basis)) for j in range(i + 1, len(basis))]
+    pair_heap = []
+    for i in range(len(basis)):
+        for j in range(i + 1, len(basis)):
+            L = _mono_lcm(basis[i][2], basis[j][2])
+            dL = poly.mono_degree(L)
+            if dL <= max_deg:
+                heapq.heappush(pair_heap, (dL, i, j))
+    done_pairs = set()
     processed = 0
-    while pairs and len(basis) < max_basis and processed < max_spolys:
-        # Process lowest-degree S-polynomial first.
-        pairs.sort(key=lambda ij: poly.mono_degree(_mono_lcm(basis[ij[0]][2], basis[ij[1]][2])))
-        i, j = pairs.pop(0)
+    while pair_heap and len(basis) < max_basis and processed < max_spolys:
+        # Process lowest-degree S-polynomial first via min-heap + Gebauer-Moller criteria.
+        dL, i, j = heapq.heappop(pair_heap)
         gi, cofi, lmi, lci = basis[i]
         gj, cofj, lmj, lcj = basis[j]
         if _mono_coprime(lmi, lmj):
+            done_pairs.add((i, j))
             continue
         L = _mono_lcm(lmi, lmj)
-        if poly.mono_degree(L) > max_deg:
+        # Gebauer-Moller Chain Criterion (Criterion B): skip if a third basis element k
+        # divides L and both pairs (i, k) and (j, k) have already been handled.
+        chain_skip = False
+        for k in range(len(basis)):
+            if k == i or k == j:
+                continue
+            if _mono_div(L, basis[k][2]) is not None:
+                pik = (i, k) if i < k else (k, i)
+                pjk = (j, k) if j < k else (k, j)
+                if pik in done_pairs and pjk in done_pairs:
+                    chain_skip = True
+                    break
+        done_pairs.add((i, j))
+        if chain_skip:
             continue
         processed += 1
         qi = _mono_div(L, lmi)
@@ -656,7 +809,10 @@ def prove_nullstellensatz(eqs, *, max_deg=MAX_GB_DEG, max_basis=MAX_GB_BASIS,
         idx_new = len(basis)
         basis.append((r_monic, rcof_monic, lm, Fraction(1)))
         for k in range(idx_new):
-            pairs.append((k, idx_new))
+            Lk = _mono_lcm(basis[k][2], lm)
+            dLk = poly.mono_degree(Lk)
+            if dLk <= max_deg:
+                heapq.heappush(pair_heap, (dLk, k, idx_new))
     return None
 
 
@@ -735,6 +891,59 @@ def sos_decompose_poly(p):
     if deg == 0:
         c = p[()]
         return (1, [], c) if c >= 0 else None
+
+    # Tarjan (1972) variable-block decomposition: if `p = c0 + p_1(B_1) + ... + p_r(B_r)`
+    # separates into variable-disjoint even-degree blocks (no linear terms), factor each
+    # Gram block independently in O(sum |B_k|^3) instead of O((sum |B_k|)^3)!
+    if deg in (2, 4) and len(vs) >= 2 and all(poly.mono_degree(m) != 1 for m in p):
+        parent = {v: v for v in vs}
+        def _find(u):
+            while parent[u] != u:
+                parent[u] = parent[parent[u]]
+                u = parent[u]
+            return u
+        for m in p:
+            mvs = [v for v, _ in m]
+            if len(mvs) >= 2:
+                r0 = _find(mvs[0])
+                for u in mvs[1:]:
+                    parent[_find(u)] = r0
+        groups = {}
+        for v in vs:
+            groups.setdefault(_find(v), []).append(v)
+        if len(groups) >= 2:
+            c0 = p.get((), 0)
+            if c0 >= 0:
+                v2g = {v: r for r, grp in groups.items() for v in grp}
+                blocks = {r: {} for r in groups}
+                for m, c in p.items():
+                    if m:
+                        blocks[v2g[m[0][0]]][m] = c
+                decs = []
+                ok_blocks = True
+                for bp in blocks.values():
+                    d_blk = sos_decompose_poly(bp)
+                    if d_blk is None:
+                        ok_blocks = False
+                        break
+                    decs.append(d_blk)
+                if ok_blocks:
+                    denom = 1
+                    for d_b, _, _ in decs:
+                        denom = lcm(denom, d_b)
+                    squares = []
+                    const_rem = c0 * denom
+                    for d_b, sq_b, rem_b in decs:
+                        scale = denom // d_b
+                        const_rem += rem_b * scale
+                        for w, L in sq_b:
+                            squares.append((w * scale, L))
+                    g_all = gcd(denom, const_rem, *(w for w, _ in squares)) if squares else gcd(denom, const_rem)
+                    if g_all > 1:
+                        denom //= g_all
+                        const_rem //= g_all
+                        squares = [(w // g_all, L) for w, L in squares]
+                    return denom, squares, const_rem
 
     if deg == 2:
         # Basis: [x_0, ..., x_{n-1}, 1] so the constant residual sits cleanly at the end!
@@ -906,114 +1115,70 @@ def sos_bounds(eqs, ineqs):
             candidates.append(('ineq', j, -1, poly.neg(g)))
 
     for kind, idx, sgn, p in candidates:
+        if poly.degree(p) != 2:
+            continue
         c0 = p.get((), 0)
         if c0 >= 0:
             continue
-        M_raw = -c0  # p = P_hom + ... - M_raw <= 0 => P_hom + ... <= M_raw
-        p_shifted = poly.add(p, poly.const(M_raw))
-        vs = poly.variables(p_shifted)
+        vs = poly.variables(p)
         for v in vs:
-            # Try peeling `w_v * v^2` (using minimal positive `w_v = 1`, or maximal peelable `c_vv`).
-            # Actually decompose `p_shifted - eps * v^2`? Even cleaner:
-            # Put `v` LAST among degree-1 vars in LDL^T? No, put `v` FIRST: no, put `v` LAST so its
-            # Schur complement diagonal `d_v` IS the exact maximal `w_v` with `p_shifted - w_v * v^2` SOS!
-            if poly.degree(p_shifted) == 2:
-                other = [u for u in vs if u != v]
-                basis = [((u, 1),) for u in other] + [((v, 1),), ()]
-                bidx = {m: k for k, m in enumerate(basis)}
-                N = len(basis)
-                Q = [[Fraction(0)] * N for _ in range(N)]
-                for m, c in p_shifted.items():
-                    d = poly.mono_degree(m)
-                    if d == 0:
-                        Q[N - 1][N - 1] += Fraction(c)
-                    elif d == 1:
-                        k = bidx[m]
-                        Q[k][N - 1] += Fraction(c, 2)
-                        Q[N - 1][k] += Fraction(c, 2)
-                    elif d == 2:
-                        if len(m) == 1:
-                            k = bidx[((m[0][0], 1),)]
-                            Q[k][k] += Fraction(c)
-                        else:
-                            k1 = bidx[((m[0][0], 1),)]
-                            k2 = bidx[((m[1][0], 1),)]
-                            Q[k1][k2] += Fraction(c, 2)
-                            Q[k2][k1] += Fraction(c, 2)
-                # Shift constant term into `M_raw` and check if `p_shifted` itself is SOS + const,
-                # where `v` is the LAST non-constant basis element.
-                # Better: try `p_shifted` shifted by `(0)` and check `Q` on `[other, (), v]`,
-                # so the LAST pivot is literally `d_v * v^2`!
-                basis2 = [((u, 1),) for u in other] + [(), ((v, 1),)]
-                bidx2 = {m: k for k, m in enumerate(basis2)}
-                Q2 = [[Fraction(0)] * N for _ in range(N)]
-                # Need a big enough constant to make `[other, ()]` PSD; try minimal constant shift!
-                # First just try `p_shifted` directly with constant `M_raw` on RHS:
-                # i.e. test `p_shifted + M_raw` = `p + 2*M_raw`? No! `p = 0` means `p + M_raw = M_raw`!
-                # If `p_shifted` has a linear term in `u`, completing the square adds a constant `C_shift`.
-                # Let's compute the exact Schur complement on `[other]` first, then complete squares!
-                # Specifically: run LDL^T on `p` with constant replaced by a large enough `K`,
-                # or directly put `[other, v]` and check `Q_hom`!
-                # Let's do the exact shifted quadratic:
-                # `p_shifted` has `0` constant; test `p + K = (p_shifted + (K - M_raw))`? No,
-                # `p = 0` iff `p + M = M`! So we want `p + M = w_v * v^2 + SOS` with `M >= 0`!
-                # Put `basis3 = [other, v, ()]`: the `(N-1, N-1)` entry after eliminating `other` and `v`
-                # is `-C_min`, so adding `M = max(0, ceil(C_min))` makes `p + M` PSD!
-                Q3 = [[Fraction(0)] * N for _ in range(N)]
-                bidx3 = {m: k for k, m in enumerate(basis)}
-                for m, c in p.items():
-                    d = poly.mono_degree(m)
-                    if d == 0:
-                        Q3[N - 1][N - 1] += Fraction(c)
-                    elif d == 1:
-                        k = bidx3[m]
-                        Q3[k][N - 1] += Fraction(c, 2)
-                        Q3[N - 1][k] += Fraction(c, 2)
-                    elif d == 2:
-                        if len(m) == 1:
-                            k = bidx3[((m[0][0], 1),)]
-                            Q3[k][k] += Fraction(c)
-                        else:
-                            k1 = bidx3[((m[0][0], 1),)]
-                            k2 = bidx3[((m[1][0], 1),)]
-                            Q3[k1][k2] += Fraction(c, 2)
-                            Q3[k2][k1] += Fraction(c, 2)
-                # Eliminate all rows `0 .. N-2` (the variables) to see both `d_v` and `Q3[N-1][N-1]`.
-                A = [[Q3[r][c] for c in range(N)] for r in range(N)]
-                ok_elim = True
-                for k in range(N - 1):
-                    d = A[k][k]
-                    if d < 0 or (d == 0 and any(A[k][j] != 0 for j in range(k + 1, N))):
-                        ok_elim = False
-                        break
-                    if d == 0:
-                        continue
-                    for i in range(k + 1, N):
-                        if A[k][i]:
-                            f = A[k][i] / d
-                            for j in range(i, N):
-                                A[i][j] -= f * A[k][j]
-                                A[j][i] = A[i][j]
-                if not ok_elim:
+            # Put `v` last among variables (`basis = [other, v, ()]`) so a single Schur
+            # elimination yields both `d_v` (maximal `v^2` weight) and `rem_const`!
+            other = [u for u in vs if u != v]
+            basis = [((u, 1),) for u in other] + [((v, 1),), ()]
+            bidx = {m: k for k, m in enumerate(basis)}
+            N = len(basis)
+            Q = [[Fraction(0)] * N for _ in range(N)]
+            for m, c in p.items():
+                d = poly.mono_degree(m)
+                if d == 0:
+                    Q[N - 1][N - 1] += Fraction(c)
+                elif d == 1:
+                    k = bidx[m]
+                    Q[k][N - 1] += Fraction(c, 2)
+                    Q[N - 1][k] += Fraction(c, 2)
+                elif d == 2:
+                    if len(m) == 1:
+                        k = bidx[((m[0][0], 1),)]
+                        Q[k][k] += Fraction(c)
+                    else:
+                        k1 = bidx[((m[0][0], 1),)]
+                        k2 = bidx[((m[1][0], 1),)]
+                        Q[k1][k2] += Fraction(c, 2)
+                        Q[k2][k1] += Fraction(c, 2)
+            # Single Schur complement over `0 .. N-2` to read `d_v`, `shift_v`, and `rem_const`.
+            A = [[Q[r][c] for c in range(N)] for r in range(N)]
+            ok_elim = True
+            for k in range(N - 1):
+                d = A[k][k]
+                if d < 0 or (d == 0 and any(A[k][j] != 0 for j in range(k + 1, N))):
+                    ok_elim = False
+                    break
+                if d == 0:
                     continue
-                d_v = A[N - 2][N - 2]
-                rem_const = A[N - 1][N - 1]
-                if d_v <= 0 or rem_const > 0:
-                    continue
-                # Now `p + (-rem_const) = sum_{other} ... + d_v * (v + alpha)^2`!
-                # Even better: extract a centered bound `|v| <= B` by keeping `v` UN-shifted!
-                # Just peel `c_peel * v^2` from `p` where `c_peel` is a rational with `0 < c_peel <= d_v`,
-                # specifically try `c_peel = d_v` (or `d_v / 2` if `v` has a linear term `a*v`, since
-                # `d_v * (v + alpha)^2 = (d_v/2) * v^2 + (d_v/2) * (v + 2*alpha)^2 - d_v * alpha^2`)!
-                # Even simpler: check `(p + M) - w * v^2` directly!
-                # With `w = d_v / 2` if `v` has linear shift else `w = d_v`:
-                shift_v = A[N - 2][N - 1] / d_v if d_v else Fraction(0)
-                w_try = d_v if shift_v == 0 else d_v / 2
-                # Compute needed `M`: after subtracting `w_try * v^2`, run elimination on `p - w_try*v^2`!
-                Q4 = [[Q3[r][c] for c in range(N)] for r in range(N)]
-                Q4[N - 2][N - 2] -= w_try
-                # Find minimal `M` making `Q4 + M*e_{N-1}e_{N-1}^T` PSD:
-                A4 = [[Q4[r][c] for c in range(N)] for r in range(N)]
+                for i in range(k + 1, N):
+                    if A[k][i]:
+                        f = A[k][i] / d
+                        for j in range(i, N):
+                            A[i][j] -= f * A[k][j]
+                            A[j][i] = A[i][j]
+            if not ok_elim:
+                continue
+            d_v = A[N - 2][N - 2]
+            rem_const = A[N - 1][N - 1]
+            if d_v <= 0 or rem_const > 0:
+                continue
+            shift_v = A[N - 2][N - 1] / d_v
+            if shift_v == 0:
+                w_try = d_v
+                M_frac = -rem_const
+                Q[N - 2][N - 2] -= w_try
+                Q[N - 1][N - 1] += M_frac
+                res4 = _sos_from_gram(Q, basis)
+            else:
+                w_try = d_v / 2
+                Q[N - 2][N - 2] -= w_try
+                A4 = [[Q[r][c] for c in range(N)] for r in range(N)]
                 ok4 = True
                 for k in range(N - 1):
                     d = A4[k][k]
@@ -1033,63 +1198,44 @@ def sos_bounds(eqs, ineqs):
                 M_frac = -A4[N - 1][N - 1]
                 if M_frac < 0:
                     continue
-                Q4[N - 1][N - 1] += M_frac
-                res4 = _sos_from_gram(Q4, basis)
-                if res4 is None:
-                    continue
-                den4, sq4 = res4
-                # Scale so `w_try` is `1` (actually multiply by `den_total` so `u = a * v` or
-                # multiply `p` so coeff of `v^2` is a perfect square `a^2`, wait: `sos_bound`
-                # takes `u^2 + S = M`, so `v^2 + S' = M'` works when coeff of `v^2` is `1`, OR
-                # `(a*v)^2 + S' = M'` implies `|a*v| <= isqrt(M')`, hence `|v| <= isqrt(M') // a`!
-                # Even cleaner: multiply by `w_try.denominator * w_try.numerator` so coeff of `v^2`
-                # is `(w_try.numerator)^2`, or divide by `w_try`!
-                # Wait: `(1/w_try) * (p + M_frac) = v^2 + (1/w_try) * S` — just clear denominators of
-                # `1/w_try`? No, if we multiply by `scale_k` we get `(scale_k * w_try) * v^2`!
-                # To make `scale_k * w_try` a perfect square `a^2`: set `a = w_try.numerator * w_try.denominator`?
-                # Wait: `w_try = p_w / q_w`, multiply by `p_w * q_w` -> `p_w^2` = `(p_w * v)^2`!
-                # Wait: we need `S` to have integer weights too! Multiply everything by `den4 * p_w * q_w`?
-                # If `den4` isn't a square, multiply by `den4 * p_w * q_w * den4` -> `(den4 * p_w)^2 * v^2`!
-                p_w, q_w = w_try.numerator, w_try.denominator
-                # `p + M_frac = (p_w / q_w) * v^2 + (1 / den4) * sum w_i L_i^2`
-                # Multiply by `mult_int = den4 * q_w * p_w * den4`:
-                # Wait: better, let `g_w = gcd(den4, q_w)`, `t = den4 * q_w // g_w` (lcm),
-                # we need `K * (p_w / q_w) = a^2` AND `q_w | K` AND `den4 | K` AND `M_frac.denominator | K`!
-                K0 = lcm(lcm(den4, q_w), M_frac.denominator)
-                # `K0 * p_w // q_w` is a positive integer; multiply `K0` by its squarefree part `sf`!
-                val0 = K0 * p_w // q_w
-                # Compute squarefree part of `val0`:
-                sf, rem_v, f = 1, val0, 2
-                while f * f <= rem_v:
-                    while rem_v % (f * f) == 0:
-                        rem_v //= f * f
-                    if rem_v % f == 0:
-                        sf *= f
-                        rem_v //= f
-                    f += 1
-                sf *= rem_v
-                K = K0 * sf
-                a_sq = K * p_w // q_w
-                a = isqrt(a_sq)
-                if a * a != a_sq:
-                    continue
-                M_int = int(K * M_frac)
-                sq_scaled = [(w * (K // den4), L) for w, L in sq4]
-                # Exact verification: `K * p + M_int == (a * v)^2 + sum w * L^2`.
-                lhs = poly.add(poly.scale(p, K), poly.const(M_int))
-                rhs = poly.scale({((v, 2),): 1}, a * a)
-                for w, L in sq_scaled:
-                    rhs = poly.add(rhs, poly.scale(poly.mul(L, L), w))
-                if lhs != rhs:
-                    continue
-                B_av = isqrt(M_int)
-                B_v = B_av // a
-                if v not in bounds or B_v < bounds[v]['bound']:
-                    bounds[v] = dict(
-                        var=v, bound=B_v, a=a, B_av=B_av, M=M_int, K=K,
-                        source_kind=kind, source_idx=idx, sign=sgn,
-                        squares=sq_scaled,
-                    )
+                Q[N - 1][N - 1] += M_frac
+                res4 = _sos_from_gram(Q, basis)
+            if res4 is None:
+                continue
+            den4, sq4 = res4
+            p_w, q_w = w_try.numerator, w_try.denominator
+            K0 = lcm(lcm(den4, q_w), M_frac.denominator)
+            val0 = K0 * p_w // q_w
+            sf, rem_v, f = 1, val0, 2
+            while f * f <= rem_v:
+                while rem_v % (f * f) == 0:
+                    rem_v //= f * f
+                if rem_v % f == 0:
+                    sf *= f
+                    rem_v //= f
+                f += 1
+            sf *= rem_v
+            K = K0 * sf
+            a_sq = K * p_w // q_w
+            a = isqrt(a_sq)
+            if a * a != a_sq:
+                continue
+            M_int = int(K * M_frac)
+            sq_scaled = [(w * (K // den4), L) for w, L in sq4]
+            lhs = poly.add(poly.scale(p, K), poly.const(M_int))
+            rhs = poly.scale({((v, 2),): 1}, a * a)
+            for w, L in sq_scaled:
+                rhs = poly.add(rhs, poly.scale(poly.mul(L, L), w))
+            if lhs != rhs:
+                continue
+            B_av = isqrt(M_int)
+            B_v = B_av // a
+            if v not in bounds or B_v < bounds[v]['bound']:
+                bounds[v] = dict(
+                    var=v, bound=B_v, a=a, B_av=B_av, M=M_int, K=K,
+                    source_kind=kind, source_idx=idx, sign=sgn,
+                    squares=sq_scaled,
+                )
     return bounds
 
 
@@ -1150,10 +1296,20 @@ def prove_sos(vars_list, eqs, ineqs):
                                     denom=denom, squares=squares, ineq=poly.neg(lin_poly)))
 
     if derived_lin:
+        base_n = len(ineqs)
         aug_ineqs = list(ineqs) + [d['ineq'] for d in derived_lin]
         ilp = prove_ilp(vars_list, eqs, aug_ineqs)
         if ilp is not None:
-            return dict(kind='sos_ilp', derived=derived_lin, base_ineq_count=len(ineqs), ilp=ilp)
+            # Prune any derived SOS inequalities that the ILP proof didn't actually use!
+            used_der = sorted({idx - base_n for idx in ilp['ineq_indices'] if idx >= base_n})
+            der_remap = {old_d: new_d for new_d, old_d in enumerate(used_der)}
+            pruned_der = [derived_lin[old_d] for old_d in used_der]
+            new_ineq_indices = [
+                idx if idx < base_n else base_n + der_remap[idx - base_n]
+                for idx in ilp['ineq_indices']
+            ]
+            ilp = dict(ilp, ineq_indices=new_ineq_indices)
+            return dict(kind='sos_ilp', derived=pruned_der, base_ineq_count=base_n, ilp=ilp)
     return None
 
 
@@ -1189,6 +1345,10 @@ def discover(record):
     """Try Farkas/CG/B&B ILP, SOS/Positivstellensatz, and Buchberger Nullstellensatz on a record."""
     vars_list, eqs, ineqs = parse_record(record)
     if not eqs and not ineqs:
+        return None
+    # P3 Cheap-before-expensive witness screen: if a small integer tuple satisfies
+    # every equation and inequality, no pure (eqs, ineqs) refutation exists!
+    if poly.has_small_witness(vars_list, eqs, ineqs):
         return None
     # Single linear equation with small content (<= 16) and no inequalities is handled
     # natively by `Adynatos.Residues.reject`.
@@ -1280,15 +1440,13 @@ def _emit_ilp_tree(tree, eq_names, ineq_names, var_names, pad='  '):
             comb_rhs = f'({m_div} : ℤ) * ({L_str}) + ({c0} : ℤ)'
             hnonneg = 'by norm_num' if not pos_hyps else f'by linarith only [{", ".join(pos_hyps)}]'
             heq_comb = ('by linear_combination ' + ' + '.join(lc_terms)) if lc_terms else 'by ring'
+            q_cut = c0 // m_div
             lines += [
-                f'{pad}have {cname}_pre : (0 : ℤ) ≤ {comb_rhs} := by',
+                f'{pad}have {cname} : (0 : ℤ) ≤ {cut_str} := by',
                 f'{pad}  have h0 : (0 : ℤ) ≤ {S_expr} := {hnonneg}',
                 f'{pad}  have h1 : {S_expr} = {comb_rhs} := {heq_comb}',
-                f'{pad}  linarith',
-                f'{pad}have {cname} : (0 : ℤ) ≤ {cut_str} := by',
-                f'{pad}  have h2 := Adynatos.AlgebraicCert.cg_nonneg (by norm_num : (0 : ℤ) < {m_div}) {cname}_pre',
-                f'{pad}  have h3 : ({c0} : ℤ) / ({m_div} : ℤ) = ({c0 // m_div} : ℤ) := by norm_num',
-                f'{pad}  linarith',
+                f'{pad}  have h2 := Adynatos.AlgebraicCert.cg_nonneg_q (m := ({m_div} : ℤ)) (L := {L_str}) (c := ({c0} : ℤ)) (q := ({q_cut} : ℤ)) (by norm_num) (by norm_num) (by linarith only [h0, h1])',
+                f'{pad}  linarith only [h2]',
             ]
             cur_ineqs.append((cname, cut_str))
         lines += _emit_ilp_tree(tree['child'], eq_names, cur_ineqs, var_names, pad)
@@ -1405,7 +1563,7 @@ def emit(_poly, variables, plan):
                     f'have {dname} : (0 : ℤ) ≤ {ineq_str} := by',
                     f'  have hsq : (0 : ℤ) ≤ {S_expr} := by positivity',
                     f'  have hid : {ineq_str} = {S_expr} := by linear_combination ({-den * sgn} : ℤ) * {hn}',
-                    '  linarith',
+                    '  linarith only [hsq, hid]',
                 ]
             else:
                 hn = f'hin{ineq_map[d["source_idx"]]}'
