@@ -6,6 +6,7 @@ in Python and translated into a kernel-checked Lean proof using `lean/AlgebraicC
 """
 from collections import Counter
 from fractions import Fraction
+from itertools import product
 from math import floor, gcd, isqrt, lcm
 
 import poly
@@ -1201,8 +1202,19 @@ def discover(record):
         plan = prove_sos(vars_list, eqs, ineqs)
     if plan is None:
         plan = prove_nullstellensatz(eqs)
-        if plan is not None and plan['kind'] == 'nullstellensatz_mod' and not ineqs and len(eqs) == 1 and plan['mod'] <= 16:
-            plan = None
+        if plan is not None and plan['kind'] == 'nullstellensatz_mod' and not ineqs and plan['mod'] <= 16:
+            if len(eqs) == 1:
+                plan = None
+            elif len(eqs) == 2:
+                mod = plan['mod']
+                for comb in (poly.sub(eqs[0], eqs[1]), poly.add(eqs[0], eqs[1])):
+                    red = {m: c % mod for m, c in comb.items() if c % mod != 0}
+                    vs = poly.variables(red)
+                    if len(vs) <= 3 and mod ** len(vs) <= 256:
+                        if not any(poly.eval_mod(red, dict(zip(vs, tup)), mod) == 0
+                                   for tup in product(range(mod), repeat=len(vs))):
+                            plan = None
+                            break
     if plan is None:
         return None
     return dict(
