@@ -241,18 +241,9 @@ def discover(trees):
     return None
 
 
-def _emit_prime_discharge(poly, variables, norm_expr, pinfo, kind, deg):
-    vs = ' '.join(variables)
-    ps = pinfo['primes']
-    ps_s = '[' + ', '.join(map(str, ps)) + ']'
-    L = [
-        f'have hbound : (p : ℤ) ∣ ({pinfo_bound := None or 0}) := by',  # placeholder replaced below
-    ]
-    return L
-
-
 def emit(poly, variables, plan):
-    """Emit Lean proof verified by `Adynatos.Reciprocity.cubic_witness` or `quartic_witness`."""
+    """Emit compact Lean proof verified by `Adynatos.Reciprocity.cubic_witness`
+    or `Adynatos.QuarticReciprocity.quartic_witness`."""
     vs = ' '.join(variables)
     u = f'({jump.expr(plan["u"])})'
     v = f'({jump.expr(plan["v"])})'
@@ -274,67 +265,55 @@ def emit(poly, variables, plan):
             -4: 'Or.inr (Or.inr (Or.inr rfl))',
         }[d]
         norm_str = f'Adynatos.CubeSymbol.norm {u} {v}'
+        ns = 'Adynatos.Reciprocity'
         L = [
             f'intro {vs} eq',
             f'have hiden : {norm_str} * {q} = ({c} : ℤ) * ({R} ^ 3 - ({d} : ℤ) * {S} ^ 3) := by',
             '  unfold Adynatos.CubeSymbol.norm; linear_combination eq',
-            f'have hmod9 : ¬ (3 : ℤ) ∣ {norm_str} ∧ (3 : ℤ) ∣ {v} := by',
-            '  have he := congrArg (Int.cast : ℤ → ZMod 9) eq',
-            '  push_cast at he',
-            f'  have chk : ∀ {vs} : ZMod 9, {jump.expr(poly)} = 0 → 3 * ({u} ^ 2 - {u} * {v} + {v} ^ 2) ≠ 0 ∧ 3 * {v} = 0 := by decide +kernel',
-            f'  have h9 := chk {vs} he',
-            '  unfold Adynatos.CubeSymbol.norm',
-            '  constructor',
-            '  · intro h; apply h9.1; obtain ⟨k, hk⟩ := h',
-            '    have hcast := congrArg (Int.cast : ℤ → ZMod 9) hk; push_cast at hcast',
-            '    rw [hcast, ← mul_assoc]; exact mul_eq_zero_of_left (by decide : (3 : ZMod 9) * 3 = 0) _',
-            '  · have hv0 : (3 * (' + v + ' : ZMod 9)) = 0 := h9.2',
-            '    have h3 : (3 : ℤ) ∣ 3 * ' + v + ' := dvd_mul_right 3 _',
-            '    have h9v : (9 : ℤ) ∣ 3 * ' + v + ' := (ZMod.intCast_zmod_eq_zero_iff_dvd _ 9).mp (by push_cast; exact hv0)',
-            '    obtain ⟨k, hk⟩ := h9v; exact ⟨k, by omega⟩',
-            f'have hodd : ¬ (2 : ℤ) ∣ {v} := by',
-            '  have he := congrArg (Int.cast : ℤ → ZMod 2) eq',
-            '  push_cast at he',
-            f'  have chk : ∀ {vs} : ZMod 2, {jump.expr(poly)} = 0 → ({v} : ZMod 2) ≠ 0 := by decide +kernel',
-            '  intro h; apply chk ' + vs + ' he',
-            '  simpa using (ZMod.intCast_zmod_eq_zero_iff_dvd _ 2).mpr h',
-            f'obtain ⟨p, hp, hsplit, hno, hdv, hbad⟩ := Adynatos.Reciprocity.cubic_witness ({hd_pf}) hiden hmod9.1 hmod9.2 hodd',
+            f'have h9 := (by decide +kernel : ∀ {vs} : ZMod 9, {jump.expr(poly)} = 0 → '
+            f'3 * ({u} ^ 2 - {u} * {v} + {v} ^ 2) ≠ 0 ∧ 3 * {v} = 0) {vs} '
+            '(by have h := congrArg (Int.cast : ℤ → ZMod 9) eq; push_cast at h; exact h)',
+            f'have h2 := (by decide +kernel : ∀ {vs} : ZMod 2, {jump.expr(poly)} = 0 → ({v} : ZMod 2) ≠ 0) {vs} '
+            '(by have h := congrArg (Int.cast : ℤ → ZMod 2) eq; push_cast at h; exact h)',
+            f'have hmod := {ns}.mod9_mod2_lift (u := {u}) (v := {v}) (by push_cast; exact h9.1) (by push_cast; exact h9.2) (by push_cast; exact h2)',
+            f'obtain ⟨p, hp, hsplit, hno, hdv, hbad⟩ := {ns}.cubic_witness ({hd_pf}) hiden hmod.1 hmod.2.1 hmod.2.2',
         ]
     else:
         hd_pf = 'Or.inl rfl' if d == 2 else 'Or.inr rfl'
         norm_str = f'({u} ^ 2 + {v} ^ 2)'
+        ns = 'Adynatos.QuarticReciprocity'
         L = [
             f'intro {vs} eq',
-            f'have hiden : {norm_str} * {q} = ({c} : ℤ) * ({R} ^ 4 - ({d} : ℤ) * {S} ^ 4) := by',
-            '  linear_combination eq',
-            f'have hmod8 : Odd {u} ∧ (4 : ℤ) ∣ {v} ∧ ¬ (8 : ℤ) ∣ {v} := by',
-            '  have he := congrArg (Int.cast : ℤ → ZMod 8) eq',
-            '  push_cast at he',
-            f'  have chk : ∀ {vs} : ZMod 8, {jump.expr(poly)} = 0 → 4 * {u} ≠ 0 ∧ 2 * {v} = 0 ∧ ({v} : ZMod 8) ≠ 0 := by decide +kernel',
-            f'  have h8 := chk {vs} he',
-            '  refine ⟨?_, ?_, ?_⟩',
-            '  · rcases Int.even_or_odd ' + u + ' with ⟨k, hk⟩ | ho',
-            '    · exfalso; apply h8.1',
-            '      have h8u : (8 : ℤ) ∣ 4 * ' + u + ' := ⟨k, by omega⟩',
-            '      simpa using (ZMod.intCast_zmod_eq_zero_iff_dvd _ 8).mpr h8u',
-            '    · exact ho',
-            '  · have h8v : (8 : ℤ) ∣ 2 * ' + v + ' := (ZMod.intCast_zmod_eq_zero_iff_dvd _ 8).mp (by push_cast; exact h8.2.1)',
-            '    obtain ⟨k, hk⟩ := h8v; exact ⟨k, by omega⟩',
-            '  · intro h; apply h8.2.2; simpa using (ZMod.intCast_zmod_eq_zero_iff_dvd _ 8).mpr h',
-            f'obtain ⟨p, hp, hsplit, hno, hdv, hbad⟩ := Adynatos.Reciprocity.quartic_witness ({hd_pf}) hiden hmod8.1 hmod8.2.1 hmod8.2.2',
+            f'have hiden : {norm_str} * {q} = ({c} : ℤ) * ({R} ^ 4 - ({d} : ℤ) * {S} ^ 4) := by linear_combination eq',
+            f'have h8 := (by decide +kernel : ∀ {vs} : ZMod 8, {jump.expr(poly)} = 0 → '
+            f'4 * {u} ≠ 0 ∧ 2 * {v} = 0 ∧ ({v} : ZMod 8) ≠ 0) {vs} '
+            '(by have h := congrArg (Int.cast : ℤ → ZMod 8) eq; push_cast at h; exact h)',
+            f'have hmod := {ns}.mod8_lift (u := {u}) (v := {v}) (by push_cast; exact h8.1) (by push_cast; exact h8.2.1) (by push_cast; exact h8.2.2)',
+            f'obtain ⟨p, hp, hsplit, hno, hdv, hbad⟩ := {ns}.quartic_witness ({hd_pf}) hiden hmod.1 hmod.2.1 hmod.2.2',
         ]
 
-    # Bound `p` via `p ∣ bound` (since `p ∣ c` or `p ∣ const_val`!).
+    # Bound `p` via `p ∣ bound` (`p ∣ c` or `p ∣ const_val`), then discharge each prime.
     const_proj = 'hRS.1' if plan['const_side'] == 'R' else 'hRS.2'
     const_signed = plan['R'][''] if plan['const_side'] == 'R' else plan['S']['']
     hcv_pf = f'dvd_neg.mp (by simpa using {const_proj})' if const_signed < 0 else f'by simpa using {const_proj}'
+    hprimes_pf = (
+        '(fun _ h => by simp only [List.not_mem_nil] at h)' if not ps else
+        '(fun q hq => by simp only [List.mem_cons, List.not_mem_nil, or_false] at hq; '
+        'rcases hq with ' + ' | '.join('rfl' for _ in ps) + ' <;> norm_num)'
+    )
+    prod_ps = 1
+    for p in ps:
+        prod_ps *= p
+    quot_bd = (prod_ps ** pinfo['exponent']) // bound
+    prod_simp = 'List.prod_nil' if not ps else 'List.prod_cons, List.prod_nil'
     L += [
         f'have hbound : (p : ℤ) ∣ ({bound} : ℤ) := by',
         '  rcases hbad with hc | hRS',
         f'  · convert dvd_mul_of_dvd_left hc ({plan["const_val"]} : ℤ) using 1; norm_num',
         f'  · have hcv : (p : ℤ) ∣ ({plan["const_val"]} : ℤ) := {hcv_pf}',
         f'    convert dvd_mul_of_dvd_right hcv ({c} : ℤ) using 1; norm_num',
-        f'have hl := Adynatos.QuadraticIdentity.bounded hp hbound {ps_s} {pinfo["exponent"]} (by norm_num) (by norm_num)',
+        f'have hl := {ns}.bounded hp hbound {ps_s} {pinfo["exponent"]} {hprimes_pf} '
+        f'⟨{quot_bd}, by simp only [{prod_simp}]; norm_num⟩',
     ]
     if not ps:
         L.append('simp only [List.not_mem_nil] at hl')
@@ -350,14 +329,13 @@ def emit(poly, variables, plan):
             L.append('· omega')
         elif act['how'] == 'root':
             r = act['root']
-            L.append(f'· exact hno ⟨({r} : ZMod {p}), by decide⟩')
+            L.append(f'· exact hno ⟨({r} : ZMod {p}), by decide +kernel⟩')
         else:
             norm_z = f'{u} ^ 2 - {u} * {v} + {v} ^ 2' if plan['kind'] == 'cubic' else f'{u} ^ 2 + {v} ^ 2'
             L += [
                 f'· have he := congrArg (Int.cast : ℤ → ZMod {p}) eq',
                 f'  have hn : (({norm_z} : ℤ) : ZMod {p}) = 0 := (ZMod.intCast_zmod_eq_zero_iff_dvd _ {p}).mpr hdv',
                 '  push_cast at he hn',
-                f'  have chk : ∀ {vs} : ZMod {p}, {jump.expr(poly)} = 0 → {norm_z} = 0 → False := by decide +kernel',
-                f'  exact chk {vs} he hn',
+                f'  exact (by decide +kernel : ∀ {vs} : ZMod {p}, {jump.expr(poly)} = 0 → {norm_z} = 0 → False) {vs} he hn',
             ]
     return prop, '\n'.join(L)

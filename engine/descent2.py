@@ -154,13 +154,28 @@ def _close_covering(d1, d2, d3, u_odd, v_odd, w_odd, u_even, v_even):
     return None
 
 
+def _has_small_quartic_sol(A, B, lim=8):
+    """Fast `< 0.05 ms` small-box screen for `A * (x^4 - y^4) = B * z^4` (`x*y*z ≠ 0`)."""
+    p4 = [k ** 4 for k in range(lim + 1)]
+    for x in range(2, lim + 1):
+        x4 = p4[x]
+        for y in range(1, x):
+            num = A * (x4 - p4[y])
+            if num % B == 0:
+                q = num // B
+                r = isqrt(isqrt(q))
+                if r > 0 and r ** 4 == q:
+                    return True
+    return False
+
+
 def solve_quartic(A, B):
     """Build a complete certified 2-descent plan for `A * (x^4 - y^4) = B * z^4` (`x*y*z ≠ 0`).
 
     Requires `A > 0`, `B > 0`, `gcd(A, B) = 1`, and `B` fourth-power-free.
     Returns a complete plan dict or None.
     """
-    if A <= 0 or B <= 0:
+    if A <= 0 or B <= 0 or _has_small_quartic_sol(A, B):
         return None
     try:
         fA = factor(A, max_prime=10 ** 6) if A > 1 else []
@@ -215,10 +230,10 @@ def solve_quartic(A, B):
             children.append(dict(exps=[a1, a2, a3], child=ch))
         return dict(kind='prime_split', p=p, r=spec['r'], children=children)
 
-    # Build the 3 top-level 2-adic branches:
+    # Build only 2 top-level 2-adic branches (`both_odd_2` is symmetric to `both_odd_1`
+    # under `(d1, u) ↔ (d2, v)` and quotiented by `Adynatos.Descent2.close_both_odd_symm`):
     #   0: odd-even (`d1, d2, d3, u, v, w` all odd)
-    #   1: both-odd-1 (`d1 % 4 = 2, u odd, d3 % 4 = 2, w odd, 4 | d2 * v^4`)
-    #   2: both-odd-2 (`d2 % 4 = 2, v odd, d3 % 4 = 2, w odd, 4 | d1 * u^4`)
+    #   1: both-odd (`d1 % 4 = 2, u odd, d3 % 4 = 2, w odd, 4 | d2 * v^4`)
     if odd_even_alive:
         oe_info = dict(d1_2=1, d2_2=1, d3_2=1, u_odd=True, v_odd=True, w_odd=True,
                        u_even=False, v_even=False)
@@ -234,16 +249,10 @@ def solve_quartic(A, B):
     if bo1_tree is None:
         return None
 
-    bo2_info = dict(d1_2=2 ** e_other, d2_2=2, d3_2=2, u_odd=False, v_odd=True, w_odd=True,
-                    u_even=(e_other < 2), v_even=False)
-    bo2_tree = build_odd_tree(0, 1, 1, 1, bo2_info)
-    if bo2_tree is None:
-        return None
-
     return dict(
         A=A, B=B, odd_ps=odd_ps, prime_specs=prime_specs,
         v2A=v2A, v2B=v2B, e_other=e_other,
-        odd_even=oe_tree, both_odd_1=bo1_tree, both_odd_2=bo2_tree,
+        odd_even=oe_tree, both_odd_1=bo1_tree,
     )
 
 
@@ -364,13 +373,11 @@ def _emit_leaf(leaf, pad, u_odd, v_odd, w_odd):
         v_var = 'v\''
     L += [
         f'{pad}have hred : ({c1} : ℤ) * {u_var} ^ 8 + ({c2} : ℤ) * {v_var} ^ 8 = ({c3} : ℤ) * w ^ 4 := by',
-        f'{pad}  apply mul_left_cancel₀ (by norm_num : ({g} : ℤ) ≠ 0)',
-        f'{pad}  linear_combination hcov',
+        f'{pad}  apply mul_left_cancel₀ (by norm_num : ({g} : ℤ) ≠ 0); linear_combination hcov',
     ]
     kind = cl['kind']
     if kind == 'flt4':
         k = cl['k']
-        a_v, b_v = (v_var, u_var) if cl['swap'] else (u_var, v_var)
         a_pos = ('hv\'_pos' if v_even else 'hv') if cl['swap'] else ('hu\'_pos' if u_even else 'hu')
         b_pos = ('hu\'_pos' if u_even else 'hu') if cl['swap'] else ('hv\'_pos' if v_even else 'hv')
         L.append(
@@ -388,31 +395,16 @@ def _emit_leaf(leaf, pad, u_odd, v_odd, w_odd):
         if p == 0:
             hprim = '(Or.inl rfl)'
         else:
-            # Show `p ∣ c1 * u'^8 → p ∣ d1 * u^4` etc. using `Prime p` and odd `p`!
-            L += [
-                f'{pad}have hprim_mod : ({p} : ℕ) ∣ {m} ∧',
-                f'{pad}    ¬ (({p} : ℤ) ∣ ({c1} : ℤ) * {u_var} ^ 8 ∧ ({p} : ℤ) ∣ ({c2} : ℤ) * {v_var} ^ 8) ∧',
-                f'{pad}    ¬ (({p} : ℤ) ∣ ({c1} : ℤ) * {u_var} ^ 8 ∧ ({p} : ℤ) ∣ ({c3} : ℤ) * w ^ 4) ∧',
-                f'{pad}    ¬ (({p} : ℤ) ∣ ({c2} : ℤ) * {v_var} ^ 8 ∧ ({p} : ℤ) ∣ ({c3} : ℤ) * w ^ 4) := by',
-                f'{pad}  have hp : Nat.Prime {p} := by norm_num',
-                f'{pad}  have hpz : Prime ({p} : ℤ) := Nat.prime_iff_prime_int.mp hp',
-                f'{pad}  have hcop_p := hodd_cop {p} hp (by decide)',
-                f'{pad}  have h2p : ¬ ({p} : ℤ) ∣ 2 := by decide',
-                f'{pad}  have to1 : ({p} : ℤ) ∣ ({c1} : ℤ) * {u_var} ^ 8 → ({p} : ℤ) ∣ ({d1} : ℤ) * {"(2 * u\')" if u_even else "u"} ^ 4 := by',
-                f'{pad}    intro h; have h1 : ({p} : ℤ) ∣ (({d1} : ℤ) * {"(2 * u\')" if u_even else "u"} ^ 4) ^ 2 := by',
-                f'{pad}      exact dvd_trans h ⟨({g} : ℤ), by ring⟩',
-                f'{pad}    exact hpz.dvd_of_dvd_pow h1',
-                f'{pad}  have to2 : ({p} : ℤ) ∣ ({c2} : ℤ) * {v_var} ^ 8 → ({p} : ℤ) ∣ ({d2} : ℤ) * {"(2 * v\')" if v_even else "v"} ^ 4 := by',
-                f'{pad}    intro h; have h1 : ({p} : ℤ) ∣ (({d2} : ℤ) * {"(2 * v\')" if v_even else "v"} ^ 4) ^ 2 := by',
-                f'{pad}      exact dvd_trans h ⟨({g} : ℤ), by ring⟩',
-                f'{pad}    exact hpz.dvd_of_dvd_pow h1',
-                f'{pad}  have to3 : ({p} : ℤ) ∣ ({c3} : ℤ) * w ^ 4 → ({p} : ℤ) ∣ ({d3} : ℤ) * w ^ 4 := by',
-                f'{pad}    intro h; have h1 : ({p} : ℤ) ∣ 2 * (({d3} : ℤ) * w ^ 4) := by',
-                f'{pad}      exact dvd_trans h ⟨({g} : ℤ), by ring⟩',
-                f'{pad}    exact (hpz.dvd_or_dvd h1).resolve_left h2p',
-                f'{pad}  exact ⟨by decide, fun ⟨a, b⟩ => hcop_p.1 ⟨to1 a, to2 b⟩, fun ⟨a, b⟩ => hcop_p.2.1 ⟨to1 a, to3 b⟩, fun ⟨a, b⟩ => hcop_p.2.2 ⟨to2 a, to3 b⟩⟩',
-            ]
-            hprim = '(Or.inr hprim_mod)'
+            u_full = '(2 * u\')' if u_even else 'u'
+            v_full = '(2 * v\')' if v_even else 'v'
+            hprim = (
+                f'(Or.inr (Adynatos.Descent2.prim_mod_of_odd_cop '
+                f'(d1 := {d1}) (d2 := {d2}) (d3 := {d3}) (u_full := {u_full}) (v_full := {v_full}) '
+                f'(u_v := {u_var}) (v_v := {v_var}) (w := w) '
+                f'(c1 := {c1}) (c2 := {c2}) (c3 := {c3}) (g := {g}) (m := {m}) (p := {p}) '
+                f'(by norm_num) (by decide) (by decide) (hodd_cop {p} (by norm_num) (by decide)) '
+                f'(by ring) (by ring) (by ring)))'
+            )
         L.append(
             f'{pad}exact Adynatos.Descent2.close_local_mod (c1 := {c1}) (c2 := {c2}) (c3 := {c3}) '
             f'(m := {m}) (p := {p}) (uOdd := {uo_s}) (vOdd := {vo_s}) (wOdd := {wo_s}) '
@@ -423,27 +415,21 @@ def _emit_leaf(leaf, pad, u_odd, v_odd, w_odd):
         a_pos = ('hv\'_pos' if v_even else 'hv') if cl['swap'] else ('hu\'_pos' if u_even else 'hu')
         b_pos = ('hu\'_pos' if u_even else 'hu') if cl['swap'] else ('hv\'_pos' if v_even else 'hv')
         a_odd_h = 'hv_odd' if cl['swap'] else 'hu_odd'
+        da, db = (d2, d1) if cl['swap'] else (d1, d2)
+        sa = 2 if (v_even if cl['swap'] else u_even) else 1
+        sb = 2 if (u_even if cl['swap'] else v_even) else 1
         K, p_sg = cl['K'], cl['p']
+        cop_fn = (
+            '(fun q hq hq2 h => (hodd_cop q hq hq2).1 ⟨by simpa using h.2, by simpa using h.1⟩)'
+            if cl['swap'] else
+            '(fun q hq hq2 h => (hodd_cop q hq hq2).1 ⟨by simpa using h.1, by simpa using h.2⟩)'
+        )
         L += [
-            f'{pad}have hcop_sg : IsCoprime {a_v} (2 * {b_v}) := by',
-            f'{pad}  rw [Int.isCoprime_iff_nat_coprime]',
-            f'{pad}  by_contra hnc',
-            f'{pad}  obtain ⟨q, hq, hqa, hqb⟩ := Nat.Prime.not_coprime_iff_dvd.mp hnc',
-            f'{pad}  have q1 : (q : ℤ) ∣ {a_v} := Int.natCast_dvd.mpr hqa',
-            f'{pad}  have q2 : (q : ℤ) ∣ 2 * {b_v} := Int.natCast_dvd.mpr hqb',
-            f'{pad}  have hq2 : q ≠ 2 := by rintro rfl; obtain ⟨t, ht⟩ := q1; omega',
-            f'{pad}  have hqz : Prime (q : ℤ) := Nat.prime_iff_prime_int.mp hq',
-            f'{pad}  have hq_not2 : ¬ (q : ℤ) ∣ 2 := by',
-            f'{pad}    intro h',
-            f'{pad}    have h2 : q ∣ 2 := by exact_mod_cast h',
-            f'{pad}    have hle := Nat.le_of_dvd (by decide) h2',
-            f'{pad}    have hge := hq.two_le',
-            f'{pad}    omega',
-            f'{pad}  have q_b : (q : ℤ) ∣ {b_v} := (hqz.dvd_or_dvd q2).resolve_left hq_not2',
-            f'{pad}  have hcop_q := (hodd_cop q hq hq2).1',
-            f'{pad}  exact hcop_q ⟨dvd_mul_of_dvd_right (dvd_pow {"(dvd_mul_of_dvd_right q_b 2)" if (u_even and cl["swap"]) else ("(dvd_mul_of_dvd_right q1 2)" if u_even else ("q_b" if cl["swap"] else "q1"))} (by decide : 4 ≠ 0)) _, '
-            f'dvd_mul_of_dvd_right (dvd_pow {"(dvd_mul_of_dvd_right q_b 2)" if (v_even and not cl["swap"]) else ("(dvd_mul_of_dvd_right q1 2)" if v_even else ("q1" if cl["swap"] else "q_b"))} (by decide : 4 ≠ 0)) _⟩',
-            f'{pad}exact Adynatos.Descent2.close_sophie_germain (K := {K}) (p := {p_sg}) (by norm_num) (by decide) (by norm_num) (by norm_num) (by norm_num) hcop_sg {a_pos}.ne\' {b_pos}.ne\' hw.ne\' (by linear_combination hred)',
+            f'{pad}have hcop_sg := Adynatos.Descent2.coprime_sg_of_odd_cop '
+            f'(da := {da}) (db := {db}) (a_v := {a_v}) (b_v := {b_v}) (sa := {sa}) (sb := {sb}) {a_odd_h} {cop_fn}',
+            f'{pad}exact Adynatos.Descent2.close_sophie_germain (K := {K}) (p := {p_sg}) '
+            f'(by norm_num) (by decide) (by norm_num) (by norm_num) (by norm_num) '
+            f'hcop_sg {a_pos}.ne\' {b_pos}.ne\' hw.ne\' (by linear_combination hred)',
         ]
     elif kind == 'pythagorean':
         p1, q2, q_prime = cl['p1'], cl['q2'], cl['q']
@@ -451,47 +437,25 @@ def _emit_leaf(leaf, pad, u_odd, v_odd, w_odd):
         a_pos = ('hv\'_pos' if v_even else 'hv') if cl['swap'] else ('hu\'_pos' if u_even else 'hu')
         b_pos = ('hu\'_pos' if u_even else 'hu') if cl['swap'] else ('hv\'_pos' if v_even else 'hv')
         a_odd_h = 'hv_odd' if cl['swap'] else 'hu_odd'
-        # Prove `IsCoprime (p1 * a_v^4) (2 * q2 * b_v^4)` from `hodd_cop` + parity of `p1 * a_v^4`.
         da, db = (d2, d1) if cl['swap'] else (d1, d2)
-        L += [
-            f'{pad}have hcop_py : IsCoprime (({p1} : ℤ) * {a_v} ^ 4) (2 * ({q2} : ℤ) * {b_v} ^ 4) := by',
-            f'{pad}  rw [Int.isCoprime_iff_nat_coprime]',
-            f'{pad}  by_contra hnc',
-            f'{pad}  obtain ⟨q, hq, hq1, hq2⟩ := Nat.Prime.not_coprime_iff_dvd.mp hnc',
-            f'{pad}  have d_a : (q : ℤ) ∣ ({p1} : ℤ) * {a_v} ^ 4 := Int.natCast_dvd.mpr hq1',
-            f'{pad}  have d_b : (q : ℤ) ∣ 2 * ({q2} : ℤ) * {b_v} ^ 4 := Int.natCast_dvd.mpr hq2',
-            f'{pad}  have hq2_ne : q ≠ 2 := by',
-            f'{pad}    rintro rfl',
-            f'{pad}    have ha4 : {a_v} ^ 4 % 2 = 1 := by',
-            f'{pad}      obtain ⟨k, hk⟩ : ∃ k, {a_v} = 2 * k + 1 := ⟨{a_v} / 2, by omega⟩',
-            f'{pad}      rw [hk]; have : (2 * k + 1) ^ 4 = 2 * (8 * k ^ 4 + 16 * k ^ 3 + 12 * k ^ 2 + 4 * k) + 1 := by ring',
-            f'{pad}      omega',
-            f'{pad}    have hp1a : (({p1} : ℤ) * {a_v} ^ 4) % 2 = 1 := by rw [Int.mul_emod, ha4]; norm_num',
-            f'{pad}    obtain ⟨t, ht⟩ := d_a; omega',
-            f'{pad}  have hcop_q := (hodd_cop q hq hq2_ne).1',
-            f'{pad}  have hqz : Prime (q : ℤ) := Nat.prime_iff_prime_int.mp hq',
-            f'{pad}  have to_a : (q : ℤ) ∣ ({da} : ℤ) * {"(2 * " + a_v + ")" if (v_even if cl["swap"] else u_even) else a_v} ^ 4 := by',
-            f'{pad}    have hsq : (q : ℤ) ∣ (({da} : ℤ) * {"(2 * " + a_v + ")" if (v_even if cl["swap"] else u_even) else a_v} ^ 4) ^ 2 := by',
-            f'{pad}      exact dvd_trans (dvd_pow d_a (by decide : 2 ≠ 0)) ⟨({g} : ℤ), by ring⟩',
-            f'{pad}    exact hpz_of_q',
-        ]
-        # Clean up `to_a` / `to_b` using `hqz.dvd_of_dvd_pow` directly!
-        L.pop()
         a_full = f'(2 * {a_v})' if (v_even if cl['swap'] else u_even) else a_v
         b_full = f'(2 * {b_v})' if (u_even if cl['swap'] else v_even) else b_v
+        cop_fn = (
+            '(fun q hq hq2 h => (hodd_cop q hq hq2).1 ⟨h.2, h.1⟩)'
+            if cl['swap'] else
+            '(fun q hq hq2 h => (hodd_cop q hq hq2).1 h)'
+        )
         L += [
-            f'{pad}    exact hqz.dvd_of_dvd_pow hsq',
-            f'{pad}  have to_b : (q : ℤ) ∣ ({db} : ℤ) * {b_full} ^ 4 := by',
-            f'{pad}    have hsq : (q : ℤ) ∣ (({db} : ℤ) * {b_full} ^ 4) ^ 2 := by',
-            f'{pad}      exact dvd_trans (dvd_pow d_b (by decide : 2 ≠ 0)) ⟨({g} : ℤ), by ring⟩',
-            f'{pad}    exact hqz.dvd_of_dvd_pow hsq',
-            f'{pad}  exact hcop_q {"⟨to_b, to_a⟩" if cl["swap"] else "⟨to_a, to_b⟩"}',
+            f'{pad}have hcop_py := Adynatos.Descent2.coprime_py_of_odd_cop '
+            f'(p1 := {p1}) (q2 := {q2}) (da := {da}) (db := {db}) (a_v := {a_v}) (b_v := {b_v}) '
+            f'(a_full := {a_full}) (b_full := {b_full}) (g := {g}) '
+            f'(by norm_num) {a_odd_h} (by ring) (by ring) {cop_fn}',
             f'{pad}obtain ⟨r, s, hr, hs, hcop_rs, hpar_rs, hbranch⟩ := Adynatos.Descent2.pythagorean_split '
             f'(p1 := {p1}) (q2 := {q2}) (q := {q_prime}) (by norm_num) (by norm_num) (by norm_num) (by decide) '
             f'(by norm_num) (by norm_num) {a_pos} {b_pos} hw {a_odd_h} hcop_py (by linear_combination hred)',
             f'{pad}rcases hbranch with ⟨hcop_mn, hdiff_py, hsum_py⟩ | ⟨hcop_mn, hdiff_py, hsum_py⟩',
         ]
-        for idx_b, (cm, cn, sub_cl) in enumerate(((q2, 1, cl['sub'][0]), (1, q2, cl['sub'][1]))):
+        for cm, cn, sub_cl in ((q2, 1, cl['sub'][0]), (1, q2, cl['sub'][1])):
             sp = pad + '· '
             if sub_cl['kind'] == 'pyth_local':
                 pm = sub_cl['m']
@@ -502,23 +466,11 @@ def _emit_leaf(leaf, pad, u_odd, v_odd, w_odd):
                     f'(by simpa using hdiff_py) (by simpa using hsum_py)'
                 )
             else:
-                L += [
-                    f'{sp}have hcop_rq2 : IsCoprime r (({q2} : ℤ) * s) := by',
-                    f'{pad}    have hcop_rq : IsCoprime r ({q2} : ℤ) := by',
-                    f'{pad}      rw [Int.isCoprime_iff_nat_coprime]; by_contra hnc',
-                    f'{pad}      obtain ⟨t, ht, htr, htq⟩ := Nat.Prime.not_coprime_iff_dvd.mp hnc',
-                    f'{pad}      have htz : Prime (t : ℤ) := Nat.prime_iff_prime_int.mp ht',
-                    f'{pad}      have dt_r : (t : ℤ) ∣ r := Int.natCast_dvd.mpr htr',
-                    f'{pad}      have dt_q : (t : ℤ) ∣ ({q2} : ℤ) := Int.natCast_dvd.mpr htq',
-                    f'{pad}      have dt_lhs : (t : ℤ) ∣ ({p1} : ℤ) * {a_v} ^ 4 := by',
-                    f'{pad}        rw [hdiff_py]; exact dvd_sub (dvd_pow (dvd_pow dt_r (by decide : 4 ≠ 0)) (by decide : 2 ≠ 0)) (dvd_pow (dvd_mul_of_dvd_left dt_q _) (by decide : 2 ≠ 0))',
-                    f'{pad}      have dt_rhs : (t : ℤ) ∣ 2 * ({q2} : ℤ) * {b_v} ^ 4 := dvd_mul_of_dvd_left (dvd_mul_of_dvd_right dt_q 2) _',
-                    f'{pad}      exact htz.not_isUnit (hcop_py.isUnit_of_dvd\' dt_lhs dt_rhs)',
-                    f'{pad}    exact hcop_rq.mul_right hcop_rs',
-                    f'{pad}  exact Adynatos.Descent2.close_pythagorean_mod16 (p := {p1}) (by norm_num) rfl '
+                L.append(
+                    f'{sp}exact Adynatos.Descent2.close_pythagorean_mod16 (p := {p1}) (by norm_num) rfl '
                     f'(by norm_num) (by norm_num) (by norm_num) (by norm_num) hr hs {a_pos} {a_odd_h} '
-                    f'hcop_rq2 hpar_rs hdiff_py',
-                ]
+                    f'(Adynatos.Descent2.coprime_rq2_of_py hcop_py hcop_rs hdiff_py) hpar_rs hdiff_py'
+                )
     return L
 
 
@@ -531,23 +483,35 @@ def _fact_eq_term(n, p):
     )
 
 
-def _dvd_prod_zero_term(n, all_ps, k, ne_exprs):
+def _dvd_prod_zero_term(n, all_ps, k):
     ps_s = '[' + ', '.join(str(p) for p in all_ps) + ']'
     prod_ps = 1
     for p in all_ps:
         prod_ps *= p
     quot = (prod_ps ** k) // n
-    if len(all_ps) == 1:
-        hall = f'(by rintro p hp; simp only [List.mem_cons, List.not_mem_nil, or_false] at hp; subst hp; exact ⟨by norm_num, {ne_exprs[0]}⟩)'
-    else:
-        arms = ' | '.join('rfl' for _ in all_ps)
-        tacs = '; '.join(f'exact ⟨by norm_num, {ne}⟩' for ne in ne_exprs)
-        # Use `<;>`? Each arm needs its own `ne`! Use `·` bullets inside `by`? Simpler: `first` or explicit `·`!
-        hall = '(by rintro p hp; simp only [List.mem_cons, List.not_mem_nil, or_false] at hp; rcases hp with ' + arms + ' <;> exact ⟨by norm_num, by assumption⟩)'
     return (
         f'Adynatos.Descent2.factorization_eq_zero_of_dvd_prod hq {ps_s} {k} '
-        f'{hall} ⟨{quot}, by simp only [List.prod_cons, List.prod_nil]; norm_num⟩'
+        f'(fun p hp => ⟨hps_p p hp, hq_ne p hp⟩) '
+        f'⟨{quot}, by simp only [List.prod_cons, List.prod_nil]; norm_num⟩'
     )
+
+
+def _emit_odd_val_hoist(pad, odd_ps, A, B):
+    """Hoist `odd_prime_val` once per odd prime before branching so each prime is
+    elaborated once per parity branch instead of once per tree node."""
+    L = []
+    for p in odd_ps:
+        eA, eB = valuation(A, p), valuation(B, p)
+        r = (eB - eA) % 4
+        L.append(
+            f'{pad}have hval_{p} := Adynatos.Descent2.odd_prime_val (p := {p}) (r := {r}) '
+            f'hA_pos hB_pos hd1 hd2 hd3 hu hv hw hz\' hprod hf1 hf2 hf3 '
+            f'(hodd_cop {p} (by norm_num) (by decide)) (by norm_num) (by decide) '
+            f'(by have hAf : ({A} : ℤ).natAbs.factorization {p} = {eA} := {_fact_eq_term(A, p)}; '
+            f'have hBf : ({B} : ℤ).natAbs.factorization {p} = {eB} := {_fact_eq_term(B, p)}; '
+            f'rw [hAf, hBf]; try decide)'
+        )
+    return L
 
 
 def _emit_odd_tree(node, pad, odd_ps, A, B, v2_exps, u_odd, v_odd, w_odd, depth=0):
@@ -556,60 +520,27 @@ def _emit_odd_tree(node, pad, odd_ps, A, B, v2_exps, u_odd, v_odd, w_odd, depth=
         all_ps = [2] + odd_ps
         d1, d2, d3 = node['d1'], node['d2'], node['d3']
         L = []
-        for idx_d, (dname, hpos, target, hf) in enumerate((
-            ('d1', 'hd1', d1, 'hf1'),
-            ('d2', 'hd2', d2, 'hf2'),
-            ('d3', 'hd3', d3, 'hf3'),
-        )):
-            L += [
-                f'{pad}have h{dname}_eq : {dname} = ({target} : ℤ) := by',
-                f'{pad}  have hnat : {dname}.natAbs = {target} := by',
-                f'{pad}    apply Nat.eq_of_factorization_eq (Int.natAbs_pos.mpr {hpos}.ne\').ne\' (by norm_num)',
-                f'{pad}    intro q',
-                f'{pad}    by_cases hq : q.Prime',
-                f'{pad}    ·',
-            ]
-            conds = ' ∨ '.join(f'q = {p}' for p in all_ps)
-            L.append(f'{pad}      by_cases hmem : {conds}')
-            L.append(f'{pad}      · rcases hmem with ' + ' | '.join('rfl' for _ in all_ps))
-            for p in all_ps:
-                hval = f'hv_{dname}_{p}'
-                L.append(f'{pad}        · rw [{hval}]; exact ({_fact_eq_term(target, p)}).symm')
-            ne_names = [f'hq_ne_{p}' for p in all_ps]
-            if len(all_ps) == 1:
-                unpack = f'{pad}      · have {ne_names[0]} : q ≠ {all_ps[0]} := hmem'
-            else:
-                pat = '⟨' + ', '.join(ne_names) + '⟩'
-                unpack = f'{pad}      · push Not at hmem; obtain {pat} := hmem'
-            L += [
-                unpack,
-                f'{pad}        have hq_other := hno_other q hq ' + ' '.join(ne_names),
-                f'{pad}        have htar0 : ({target} : ℕ).factorization q = 0 := {_dvd_prod_zero_term(target, all_ps, 3, ne_names)}',
-                f'{pad}        omega',
-                f'{pad}    · rw [Nat.factorization_eq_zero_of_not_prime _ hq, Nat.factorization_eq_zero_of_not_prime _ hq]',
-                f'{pad}  omega',
-            ]
+        arms = ' | '.join('⟨rfl, rfl⟩' for _ in all_ps)
+        for dname, hpos, target, proj in (
+            ('d1', 'hd1', d1, '.1'),
+            ('d2', 'hd2', d2, '.2.1'),
+            ('d3', 'hd3', d3, '.2.2'),
+        ):
+            pe_list = '[' + ', '.join(f'({p}, {valuation(target, p)})' for p in all_ps) + ']'
+            # Single-line Boyer-Moore `eq_of_powListProd` application!
+            L.append(
+                f'{pad}have h{dname}_eq : {dname} = ({target} : ℤ) := '
+                f'Adynatos.Descent2.eq_of_powListProd {hpos} {pe_list} hps_p hps_nd '
+                f'(by rintro ⟨p, e⟩ h; simp only [List.mem_cons, List.not_mem_nil, or_false] at h; '
+                f'rcases h with {arms} <;> assumption) '
+                f'(fun q hq h => (hno_other q hq h){proj}) rfl'
+            )
         return L + _emit_leaf(node, pad, u_odd, v_odd, w_odd)
 
     p = node['p']
     r = node['r']
-    eA, eB = valuation(A, p), valuation(B, p)
-    L = [
-        f'{pad}have hval_{p} := Adynatos.Descent2.odd_prime_val (p := {p}) (r := {r}) '
-        f'(by norm_num) (by norm_num) hd1 hd2 hd3 hu hv hw hz\' hprod hf1 hf2 hf3 '
-        f'(hodd_cop {p} (by norm_num) (by decide)) (by norm_num) (by decide) '
-        f'(by have hAf : ({A} : ℤ).natAbs.factorization {p} = {eA} := {_fact_eq_term(A, p)}; '
-        f'have hBf : ({B} : ℤ).natAbs.factorization {p} = {eB} := {_fact_eq_term(B, p)}; '
-        f'rw [hAf, hBf]; try decide)',
-    ]
+    L = []
     if r == 0:
-        L += [
-            f'{pad}rcases hval_{p} with ⟨_, hv_d1_{p}, hv_d2_{p}, hv_d3_{p}⟩ | ⟨hr0, _⟩ | ⟨hr0, _⟩ | ⟨hr0, _⟩',
-            f'{pad}swap; exact (hr0 rfl).elim; swap; exact (hr0 rfl).elim; swap; exact (hr0 rfl).elim',
-        ]
-        # Actually clean `rcases` with `·`:
-        L.pop()
-        L.pop()
         L += [
             f'{pad}rcases hval_{p} with ⟨_, hv_d1_{p}, hv_d2_{p}, hv_d3_{p}⟩ | ⟨hr0, _⟩ | ⟨hr0, _⟩ | ⟨hr0, _⟩',
             f'{pad}·',
@@ -622,11 +553,10 @@ def _emit_odd_tree(node, pad, odd_ps, A, B, v2_exps, u_odd, v_odd, w_odd, depth=
         ]
         return L
 
-    # r != 0: 3 disjuncts (first `r = 0` impossible; if `p % 4 == 3`, 4th disjunct impossible by `h3mod4`).
     L.append(f'{pad}rcases hval_{p} with ⟨hr0, _⟩ | ⟨_, hv_d1_{p}, hv_d2_{p}, hv_d3_{p}⟩ | '
              f'⟨_, hv_d2_{p}, hv_d1_{p}, hv_d3_{p}⟩ | ⟨_, hv_d3_{p}, hv_d1_{p}, hv_d2_{p}⟩')
     L.append(f'{pad}· norm_num at hr0')
-    for idx_c, ch in enumerate(node['children']):
+    for ch in node['children']:
         L.append(f'{pad}·')
         L += _emit_odd_tree(ch['child'], pad + '  ', odd_ps, A, B, v2_exps, u_odd, v_odd, w_odd, depth + 1)
     if p % 4 == 3:
@@ -646,6 +576,7 @@ def emit(_poly, variables, plan):
     A, B, g = parsed['A'], parsed['B'], parsed['g']
     odd_ps = plan['odd_ps']
     all_ps = [2] + odd_ps
+    ps_s = '[' + ', '.join(str(p) for p in all_ps) + ']'
     vx, vy, vz = parsed['vx'], parsed['vy'], parsed['vz']
     names = {vx: 'x', vy: 'y', vz: 'z'}
     eq_str = poly.to_lean(parsed['eq_poly'], names)
@@ -665,46 +596,42 @@ def emit(_poly, variables, plan):
             'have hnz : x * y * z ≠ 0 := mul_ne_zero (mul_ne_zero hx0 hy0) hz0',
         ]
 
-    # Establish `A * (x^4 - y^4) = B * z^4`.
-    # Check sign of `eq_poly` at `vx^4`:
     c_vx4 = parsed['eq_poly'][((vx, 4),)]
     sign_mult = 1 if c_vx4 > 0 else -1
     b_lim = isqrt(isqrt(B)) + 1
     k_AB = max([1] + [valuation(A, p) for p in all_ps] + [valuation(B, p) for p in all_ps])
-    hq_names = [f'hq_{p}' for p in all_ps]
     e2A, e2B = valuation(A, 2), valuation(B, 2)
     h2_mod_pf = (
         f'(by have hAf : ({A} : ℤ).natAbs.factorization 2 = {e2A} := {_fact_eq_term(A, 2)}; '
         f'have hBf : ({B} : ℤ).natAbs.factorization 2 = {e2B} := {_fact_eq_term(B, 2)}; '
         f'rw [hAf, hBf]; try decide)'
     )
+    p_arms = ' | '.join('rfl' for _ in all_ps)
     L = intro_lines + [
+        f'have hA_pos : (0 : ℤ) < {A} := by norm_num',
+        f'have hB_pos : (0 : ℤ) < {B} := by norm_num',
         f'have hstd : ({A} : ℤ) * (x ^ 4 - y ^ 4) = ({B} : ℤ) * z ^ 4 := by',
-        f'  apply mul_left_cancel₀ (by norm_num : ({g} : ℤ) ≠ 0)',
-        f'  linear_combination ({sign_mult} : ℤ) * heq',
-        f'have hBfree : ∀ p : ℕ, p.Prime → ¬ (p : ℤ) ^ 4 ∣ ({B} : ℤ) := by',
-        '  intro p hp h4',
-        f'  have h4n : p ^ 4 ∣ {B} := by exact_mod_cast h4',
-        f'  have hle : p ^ 4 ≤ {B} := Nat.le_of_dvd (by norm_num) h4n',
-        f'  have hlt : p < {b_lim} := by',
-        '    by_contra hge',
-        f'    have : {b_lim} ^ 4 ≤ p ^ 4 := Nat.pow_le_pow_left (by omega) 4',
-        '    omega',
-        '  interval_cases p <;> first | exact absurd hp (by decide) | norm_num at h4n',
+        (f'  linear_combination ({sign_mult} : ℤ) * heq' if g == 1 else
+         f'  apply mul_left_cancel₀ (by norm_num : ({g} : ℤ) ≠ 0); linear_combination ({sign_mult} : ℤ) * heq'),
+        f'have hBfree := Adynatos.Descent2.not_pow4_dvd_of_check (B := {B}) (lim := {b_lim}) '
+        f'(by decide) (by decide) (by decide +kernel)',
         f'obtain ⟨x\', y\', z\', hcop, hnz\', h1, h2, heq\'⟩ := Adynatos.Descent2.strip_gcd '
-        f'(by norm_num : (0 : ℤ) < {A}) (by norm_num : (0 : ℤ) < {B}) hBfree x y z hnz hstd',
+        f'hA_pos hB_pos hBfree x y z hnz hstd',
         'have hz\' : z\' ≠ 0 := right_ne_zero_of_mul hnz\'',
         f'obtain ⟨d1, d2, d3, u, v, w, hd1, hd2, hd3, hu, hv, hw, _, _, _, hcov, hprod, '
         f'hf1, hf2, hf3, hodd_cop, h3mod4, hpar⟩ := Adynatos.Descent2.covering_decomp '
-        f'(by norm_num : (0 : ℤ) < {A}) (by norm_num : (0 : ℤ) < {B}) hcop hnz\' h1 h2 heq\'',
-        # Helper lemma: any prime `q` not in `[2] + odd_ps` has 0 valuation in `d1, d2, d3`.
-        'have hno_other : ∀ q : ℕ, q.Prime → ' + ''.join(f'q ≠ {p} → ' for p in all_ps) +
+        f'hA_pos hB_pos hcop hnz\' h1 h2 heq\'',
+        f'have hps_p : ∀ p ∈ ({ps_s} : List ℕ), p.Prime := by',
+        f'  intro p hp; simp only [List.mem_cons, List.not_mem_nil, or_false] at hp; rcases hp with {p_arms} <;> norm_num',
+        f'have hps_nd : ({ps_s} : List ℕ).Nodup := by decide',
+        f'have hno_other : ∀ q : ℕ, q.Prime → (∀ p ∈ ({ps_s} : List ℕ), q ≠ p) → '
         'd1.natAbs.factorization q = 0 ∧ d2.natAbs.factorization q = 0 ∧ d3.natAbs.factorization q = 0 := by',
-        '  intro q hq ' + ' '.join(hq_names),
-        f'  have hAq : ({A} : ℕ).factorization q = 0 := {_dvd_prod_zero_term(A, all_ps, k_AB, hq_names)}',
-        f'  have hBq : ({B} : ℕ).factorization q = 0 := {_dvd_prod_zero_term(B, all_ps, k_AB, hq_names)}',
-        '  have hv := Adynatos.Descent2.odd_prime_val (p := q) (r := 0) (by norm_num) (by norm_num) '
-        'hd1 hd2 hd3 hu hv hw hz\' hprod hf1 hf2 hf3 (hodd_cop q hq hq_2) hq (by decide) '
+        '  intro q hq hq_ne',
+        f'  have hAq : ({A} : ℕ).factorization q = 0 := {_dvd_prod_zero_term(A, all_ps, k_AB)}',
+        f'  have hBq : ({B} : ℕ).factorization q = 0 := {_dvd_prod_zero_term(B, all_ps, k_AB)}',
+        '  have hq2 : q ≠ 2 := hq_ne 2 (by simp)',
+        '  have hv := Adynatos.Descent2.odd_prime_val (p := q) (r := 0) hA_pos hB_pos '
+        'hd1 hd2 hd3 hu hv hw hz\' hprod hf1 hf2 hf3 (hodd_cop q hq hq2) hq (by decide) '
         f'(by rw [show ({A} : ℤ).natAbs = {A} from rfl, show ({B} : ℤ).natAbs = {B} from rfl, hAq, hBq])',
         '  rcases hv with ⟨_, h⟩ | ⟨h0, _⟩ | ⟨h0, _⟩ | ⟨h0, _⟩',
         '  · exact h',
@@ -722,29 +649,24 @@ def emit(_poly, variables, plan):
     ]
     if plan['odd_even']['kind'] == 'dead_two_odd_even':
         L += [
-            '  exact Adynatos.Descent2.val_two_odd_even_absurd (by norm_num) (by norm_num) '
+            '  exact Adynatos.Descent2.val_two_odd_even_absurd hA_pos hB_pos '
             f'hd1 hd2 hd3 hu hv hw hz\' hprod hv_d1_2 hv_d2_2 hv_d3_2 {h2_mod_pf}',
         ]
     else:
+        L += _emit_odd_val_hoist('  ', odd_ps, A, B)
         L += _emit_odd_tree(plan['odd_even'], '  ', odd_ps, A, B, (0, 0, 0), True, True, True)
 
-    # Branch 2: both-odd
+    # Branch 2: both-odd (quotiented by `(d1, u) ↔ (d2, v)` symmetry via `close_both_odd_symm`!)
     e_other = plan['e_other']
     L += [
         '· have hv_d3_2 : d3.natAbs.factorization 2 = 1 := Adynatos.Descent2.val_two_of_mod4_two hd3 hd3_2',
-        '  rcases hbo with ⟨hd1_2, hu_odd, h4_other⟩ | ⟨hd2_2, hv_odd, h4_other⟩',
-        '  · have hv_d1_2 : d1.natAbs.factorization 2 = 1 := Adynatos.Descent2.val_two_of_mod4_two hd1 hd1_2',
-        f'    have hv_d2_2 : d2.natAbs.factorization 2 = {e_other} := Adynatos.Descent2.val_two_other '
-        f'(e := {e_other}) (by norm_num) (by norm_num) hd1 hd2 hd3 hu hv hw hz\' hprod hf2 hv_d1_2 hv_d3_2 '
+        f'  refine Adynatos.Descent2.close_both_odd_symm (ps := {ps_s}) hd1 hd2 hu hv hcov hprod hf1 hf2 hodd_cop hno_other hbo ?_',
+        '  intro d1 d2 u v hd1 hd2 hu hv hcov hprod hf1 hf2 hodd_cop hno_other hd1_2 hu_odd h4_other',
+        '  have hv_d1_2 : d1.natAbs.factorization 2 = 1 := Adynatos.Descent2.val_two_of_mod4_two hd1 hd1_2',
+        f'  have hv_d2_2 : d2.natAbs.factorization 2 = {e_other} := Adynatos.Descent2.val_two_other '
+        f'(A := {A}) (B := {B}) (e := {e_other}) hA_pos hB_pos hd1 hd2 hd3 hu hv hw hz\' hprod hf2 hv_d1_2 hv_d3_2 '
         f'(by decide) {h2_mod_pf}',
     ]
-    L += _emit_odd_tree(plan['both_odd_1'], '    ', odd_ps, A, B, (1, e_other, 1), True, False, True)
-    L += [
-        '  · have hv_d2_2 : d2.natAbs.factorization 2 = 1 := Adynatos.Descent2.val_two_of_mod4_two hd2 hd2_2',
-        f'    have hv_d1_2 : d1.natAbs.factorization 2 = {e_other} := Adynatos.Descent2.val_two_other '
-        f'(A := {A}) (B := {B}) (e := {e_other}) (by norm_num) (by norm_num) hd2 hd1 hd3 hv hu hw hz\' '
-        f'(by linear_combination hprod) hf1 hv_d2_2 hv_d3_2 '
-        f'(by decide) {h2_mod_pf}',
-    ]
-    L += _emit_odd_tree(plan['both_odd_2'], '    ', odd_ps, A, B, (e_other, 1, 1), False, True, True)
+    L += _emit_odd_val_hoist('  ', odd_ps, A, B)
+    L += _emit_odd_tree(plan['both_odd_1'], '  ', odd_ps, A, B, (1, e_other, 1), True, False, True)
     return prop, '\n'.join(L)

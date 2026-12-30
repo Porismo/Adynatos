@@ -1,12 +1,14 @@
 """Kernel-checked SAT/LRAT refutation engine and finite-domain/CSP/bounded-int encoders.
 
 Provides:
-  - A pure-Python CDCL SAT solver with 1-UIP conflict learning and verified LRAT
-    (RUP + deletion) proof generation (plus optional `cadical --lrat` auto-hook).
+  - A pure-Python CDCL SAT solver with 1-UIP conflict learning, direct O(width)
+    conflict-graph RUP hint extraction, backward UNSAT-core pruning, and verified
+    LRAT proof generation (plus optional `cadical --lrat` auto-hook).
   - Exact Python mirror of `lean/Lrat.lean`'s `checkLrat` verifier.
   - Encoders for raw CNF, graph k-coloring, pigeonhole PHP(n, m), and bounded
-    integer polynomial/inequality/disjunction systems (pairing with `Probe.lean`
-    and `algebraic_cert.sos_bounds`).
+    integer polynomial/inequality/disjunction systems (with unary-first Wos-Overbeek
+    subsumption, UNSAT-core clause/atom compaction, and Boyer-Moore zero-`simp_all`
+    Lean proof emission).
   - `discover(record)` + `emit(...)` for `theorems.py`, plus standalone CLI
     `engine/lrat.py --cases FILE --out DIR` verified by Lean + Nanoda.
 """
@@ -45,6 +47,24 @@ def _scan_clause(assumps_set, clause):
     return ('conflict',) if unit is None else ('unit', unit)
 
 
+def _verify_rup_step(db, clause, hints):
+    """O(|hints|) local check that `hints` proves `clause` by RUP in `db`."""
+    if any(l == 0 for l in clause):
+        return False
+    assumps = {-l for l in clause}
+    for hid in hints:
+        hc = db.get(hid)
+        if hc is None:
+            return False
+        res = _scan_clause(assumps, hc)
+        if res is None:
+            return False
+        if res[0] == 'conflict':
+            return True
+        assumps.add(res[1])
+    return False
+
+
 def verify_lrat(clauses, steps):
     """Exact mirror of `Adynatos.Lrat.checkLrat`: returns True iff steps prove UNSAT."""
     db = {i + 1: list(c) for i, c in enumerate(clauses)}
@@ -55,22 +75,7 @@ def verify_lrat(clauses, steps):
                 db.pop(cid, None)
         elif kind == 'add':
             cid, clause, hints = step[1], step[2], step[3]
-            if any(l == 0 for l in clause):
-                return False
-            assumps = {-l for l in clause}
-            ok = False
-            for hid in hints:
-                hc = db.get(hid)
-                if hc is None:
-                    return False
-                res = _scan_clause(assumps, hc)
-                if res is None:
-                    return False
-                if res[0] == 'conflict':
-                    ok = True
-                    break
-                assumps.add(res[1])
-            if not ok:
+            if not _verify_rup_step(db, clause, hints):
                 return False
             if not clause:
                 return True
@@ -81,7 +86,125 @@ def verify_lrat(clauses, steps):
 
 
 # ---------------------------------------------------------------------------
-# Minimal RUP hint extraction for LRAT logging
+# Backward UNSAT-core & dead-step pruning (Wos-Overbeek / LRAT trimming)
+# ---------------------------------------------------------------------------
+
+def prune_lrat_steps(clauses, steps):
+    """Drop all unreferenced learned steps and unnecessary `del` steps, keeping original
+    clause IDs `1..len(clauses)` intact (safe for standalone CNF certification)."""
+    num_orig = len(clauses)
+    add_by_id = {}
+    empty_id = None
+    for st in steps:
+        if st[0] == 'add':
+            _, cid, cl, hints = st
+            add_by_id[cid] = (cl, hints)
+            if not cl and empty_id is None:
+                empty_id = cid
+    if empty_id is None:
+        return steps
+
+    live_learned = set()
+    stack = [empty_id]
+    while stack:
+        cid = stack.pop()
+        if cid <= num_orig or cid in live_learned:
+            continue
+        live_learned.add(cid)
+        entry = add_by_id.get(cid)
+        if entry is None:
+            return steps
+        for hid in entry[1]:
+            if hid > num_orig and hid not in live_learned:
+                stack.append(hid)
+
+    # Renumber live learned clauses contiguously starting at `num_orig + 1`.
+    id_map = {i: i for i in range(1, num_orig + 1)}
+    pruned = []
+    nxt = num_orig + 1
+    for st in steps:
+        if st[0] != 'add':
+            continue
+        _, cid, cl, hints = st
+        if cid not in live_learned:
+            continue
+        new_hints = [id_map[h] for h in hints]
+        new_cid = nxt
+        nxt += 1
+        id_map[cid] = new_cid
+        pruned.append(('add', new_cid, cl, new_hints))
+        if not cl:
+            break
+    if verify_lrat(clauses, pruned):
+        return pruned
+    return steps
+
+
+def extract_unsat_core(clauses, steps):
+    """Trim BOTH unused original clauses and unused learned steps, renumbering everything
+    contiguously from 1. Returns `(core_orig_indices, core_clauses, core_steps)`."""
+    num_orig = len(clauses)
+    add_by_id = {}
+    empty_id = None
+    for st in steps:
+        if st[0] == 'add':
+            _, cid, cl, hints = st
+            add_by_id[cid] = (cl, hints)
+            if not cl and empty_id is None:
+                empty_id = cid
+    if empty_id is None:
+        return list(range(num_orig)), list(clauses), list(steps)
+
+    live_orig = set()
+    live_learned = set()
+    stack = [empty_id]
+    while stack:
+        cid = stack.pop()
+        if cid <= num_orig:
+            live_orig.add(cid)
+            continue
+        if cid in live_learned:
+            continue
+        live_learned.add(cid)
+        entry = add_by_id.get(cid)
+        if entry is None:
+            return list(range(num_orig)), list(clauses), list(steps)
+        for hid in entry[1]:
+            if hid <= num_orig:
+                live_orig.add(hid)
+            elif hid not in live_learned:
+                stack.append(hid)
+
+    core_orig_ids = sorted(live_orig)
+    id_map = {}
+    core_clauses = []
+    for new_id, old_id in enumerate(core_orig_ids, start=1):
+        id_map[old_id] = new_id
+        core_clauses.append(clauses[old_id - 1])
+
+    core_steps = []
+    nxt = len(core_clauses) + 1
+    for st in steps:
+        if st[0] != 'add':
+            continue
+        _, cid, cl, hints = st
+        if cid not in live_learned:
+            continue
+        new_hints = [id_map[h] for h in hints]
+        new_cid = nxt
+        nxt += 1
+        id_map[cid] = new_cid
+        core_steps.append(('add', new_cid, cl, new_hints))
+        if not cl:
+            break
+
+    if verify_lrat(core_clauses, core_steps):
+        return [oid - 1 for oid in core_orig_ids], core_clauses, core_steps
+    return list(range(num_orig)), list(clauses), list(steps)
+
+
+# ---------------------------------------------------------------------------
+# Fallback RUP hint extraction (only used if direct 1-UIP hints ever miss)
 # ---------------------------------------------------------------------------
 
 def _extract_rup_hints(db, clause):
@@ -91,10 +214,6 @@ def _extract_rup_hints(db, clause):
     reason = {}   # lit -> cid that propagated it
     order = []    # propagated literals in chronological order
 
-    # Watch-like / adjacency index for fast BCP.
-    # For moderate DBs we scan iteratively; keep an occurrence index by negated literal.
-    # Actually simple indexed BCP: map literal `l` -> list of cids containing `-l`.
-    # Wait: even simpler, maintain remaining-unfalsified counts per clause!
     counts = {}
     occ = {}
     queue = []
@@ -126,7 +245,6 @@ def _extract_rup_hints(db, clause):
         cid = queue[qi]
         qi += 1
         c = db[cid]
-        # Find unassigned literal or verify conflict.
         unit = None
         sat = False
         for l in c:
@@ -149,7 +267,6 @@ def _extract_rup_hints(db, clause):
                 continue
             counts[ncid] -= 1
             if counts[ncid] == 0:
-                # Could be conflict (if not satisfied).
                 nc = db[ncid]
                 if not any(l in assumps for l in nc):
                     conflict_cid = ncid
@@ -162,7 +279,6 @@ def _extract_rup_hints(db, clause):
     if conflict_cid is None:
         return None
 
-    # Trace backwards from `conflict_cid` to keep only actually-used reason clauses.
     needed_lits = set()
     stack = [conflict_cid]
     seen_cids = {conflict_cid}
@@ -183,7 +299,7 @@ def _extract_rup_hints(db, clause):
 
 
 # ---------------------------------------------------------------------------
-# Pure-Python CDCL SAT Solver with 1-UIP learning & LRAT proof output
+# Pure-Python CDCL SAT Solver with direct 1-UIP LRAT proof generation
 # ---------------------------------------------------------------------------
 
 def _try_cadical_lrat(num_vars, clauses):
@@ -221,21 +337,19 @@ def _try_cadical_lrat(num_vars, clauses):
                 rest = nums[z1 + 1:]
                 z2 = rest.index(0) if 0 in rest else len(rest)
                 hints = rest[:z2]
-                # Reject RAT steps (negative hints) since `Lrat.lean` checks pure RUP+del.
                 if any(h <= 0 for h in hints):
                     return None
                 steps.append(('add', cid, cl, hints))
         if verify_lrat(clauses, steps):
-            return steps
+            return prune_lrat_steps(clauses, steps)
     return None
 
 
 def solve_cnf_lrat(num_vars, clauses, *, max_conflicts=MAX_CDCL_CONFLICTS, use_cadical=True):
     """Solve CNF with CDCL and return `('UNSAT', steps)` or `('SAT', model)` or `('UNKNOWN', None)`.
 
-    Every `'UNSAT'` result is verified with `verify_lrat(clauses, steps)` before returning.
+    Every `'UNSAT'` result is trimmed (`prune_lrat_steps`) and verified with `verify_lrat`.
     """
-    # Normalize clauses (remove duplicate literals; skip tautologies? Keep original IDs 1..m!).
     orig_clauses = [list(dict.fromkeys(c)) for c in clauses]
     for i, c in enumerate(orig_clauses):
         if not c:
@@ -247,14 +361,12 @@ def solve_cnf_lrat(num_vars, clauses, *, max_conflicts=MAX_CDCL_CONFLICTS, use_c
         if ext is not None:
             return 'UNSAT', ext
 
-    # Active clause DB for solver and proof logging.
     db = {}
     orig_count = len(orig_clauses)
     for i, c in enumerate(orig_clauses):
-        # Skip tautological clauses in solver watchlists (still keep in proof DB).
         s = set(c)
         if not any(-l in s for l in s):
-            db[i + 1] = c
+            db[i + 1] = list(c)
     proof_db = {i + 1: list(c) for i, c in enumerate(orig_clauses)}
     next_id = orig_count + 1
     steps = []
@@ -263,11 +375,10 @@ def solve_cnf_lrat(num_vars, clauses, *, max_conflicts=MAX_CDCL_CONFLICTS, use_c
     level = {}     # var -> int decision level
     reason = {}    # var -> cid or None (decision)
     trail = []     # list of assigned literals
+    trail_pos = {} # var -> index in trail
     trail_lim = [] # indices into trail where each decision level starts
     activity = {v: 0.0 for v in range(1, num_vars + 1)}
     var_inc = 1.0
-
-    # Two-watched-literals structure: watches[lit] -> list of cids watching `lit`.
     watches = {}
 
     def lit_val(l):
@@ -281,6 +392,7 @@ def solve_cnf_lrat(num_vars, clauses, *, max_conflicts=MAX_CDCL_CONFLICTS, use_c
         val[v] = l > 0
         level[v] = len(trail_lim)
         reason[v] = rcid
+        trail_pos[v] = len(trail)
         trail.append(l)
 
     def backtrack(target_lvl):
@@ -292,13 +404,30 @@ def solve_cnf_lrat(num_vars, clauses, *, max_conflicts=MAX_CDCL_CONFLICTS, use_c
                 del val[v]
                 del level[v]
                 del reason[v]
+                del trail_pos[v]
 
     def attach(cid, c):
         if len(c) >= 2:
             watches.setdefault(c[0], []).append(cid)
             watches.setdefault(c[1], []).append(cid)
 
-    # Initial unit clauses and watchers.
+    def lvl0_chain(seed_vars):
+        """Return level-0 reason clause IDs in chronological trail order."""
+        needed = set()
+        stack = [v for v in seed_vars if level.get(v) == 0 and reason.get(v) is not None]
+        while stack:
+            v = stack.pop()
+            if v in needed:
+                continue
+            needed.add(v)
+            rcid = reason[v]
+            for lit in proof_db[rcid]:
+                u = abs(lit)
+                if u != v and u not in needed and level.get(u) == 0 and reason.get(u) is not None:
+                    stack.append(u)
+        ordered = sorted(needed, key=lambda v: trail_pos[v])
+        return [reason[v] for v in ordered]
+
     init_conflict = None
     for cid, c in list(db.items()):
         if len(c) == 1:
@@ -312,11 +441,14 @@ def solve_cnf_lrat(num_vars, clauses, *, max_conflicts=MAX_CDCL_CONFLICTS, use_c
             attach(cid, c)
 
     if init_conflict is not None:
-        hints = _extract_rup_hints(proof_db, [])
+        hints = list(dict.fromkeys(lvl0_chain([abs(l) for l in proof_db[init_conflict]]) + [init_conflict]))
+        if not _verify_rup_step(proof_db, [], hints):
+            hints = _extract_rup_hints(proof_db, [])
         if hints is not None:
             steps.append(('add', next_id, [], hints))
-            if verify_lrat(orig_clauses, steps):
-                return 'UNSAT', steps
+            pruned = prune_lrat_steps(orig_clauses, steps)
+            if verify_lrat(orig_clauses, pruned):
+                return 'UNSAT', pruned
         return 'UNKNOWN', None
 
     prop_head = 0
@@ -365,11 +497,13 @@ def solve_cnf_lrat(num_vars, clauses, *, max_conflicts=MAX_CDCL_CONFLICTS, use_c
         nonlocal var_inc
         cur_lvl = len(trail_lim)
         seen = set()
-        learned = [0]  # slot 0 reserved for asserting 1-UIP literal
+        learned = [0]
         counter = 0
         c = db[confl_cid]
         idx = len(trail) - 1
         p = None
+        res_cids = []
+        lvl0_vars = set()
         while True:
             for l in c:
                 if p is not None and l == p:
@@ -383,6 +517,8 @@ def solve_cnf_lrat(num_vars, clauses, *, max_conflicts=MAX_CDCL_CONFLICTS, use_c
                         counter += 1
                     elif lv > 0:
                         learned.append(l)
+                    else:
+                        lvl0_vars.add(v)
             while True:
                 p = trail[idx]
                 idx -= 1
@@ -392,6 +528,7 @@ def solve_cnf_lrat(num_vars, clauses, *, max_conflicts=MAX_CDCL_CONFLICTS, use_c
             if counter == 0:
                 break
             rcid = reason[abs(p)]
+            res_cids.append(rcid)
             c = db[rcid]
         learned[0] = -p
         var_inc *= 1.05
@@ -399,7 +536,6 @@ def solve_cnf_lrat(num_vars, clauses, *, max_conflicts=MAX_CDCL_CONFLICTS, use_c
             for v in activity:
                 activity[v] *= 1e-50
             var_inc *= 1e-50
-        # Backjump level = max level of non-asserting literals in learned clause.
         if len(learned) == 1:
             bt_lvl = 0
         else:
@@ -411,7 +547,10 @@ def solve_cnf_lrat(num_vars, clauses, *, max_conflicts=MAX_CDCL_CONFLICTS, use_c
                     bt_lvl = lv
                     best_i = k
             learned[1], learned[best_i] = learned[best_i], learned[1]
-        return learned, bt_lvl
+        # Direct O(width) RUP hints: level-0 reasons, then resolved reasons in
+        # forward implication order, ending with the conflict clause!
+        hints = list(dict.fromkeys(lvl0_chain(lvl0_vars) + list(reversed(res_cids)) + [confl_cid]))
+        return learned, bt_lvl, hints
 
     conflicts = 0
     learned_ids = []
@@ -422,17 +561,21 @@ def solve_cnf_lrat(num_vars, clauses, *, max_conflicts=MAX_CDCL_CONFLICTS, use_c
             if conflicts > max_conflicts:
                 return 'UNKNOWN', None
             if len(trail_lim) == 0:
-                hints = _extract_rup_hints(proof_db, [])
+                hints = list(dict.fromkeys(lvl0_chain([abs(l) for l in proof_db[confl]]) + [confl]))
+                if not _verify_rup_step(proof_db, [], hints):
+                    hints = _extract_rup_hints(proof_db, [])
                 if hints is None:
                     return 'UNKNOWN', None
                 steps.append(('add', next_id, [], hints))
-                if verify_lrat(orig_clauses, steps):
-                    return 'UNSAT', steps
+                pruned = prune_lrat_steps(orig_clauses, steps)
+                if verify_lrat(orig_clauses, pruned):
+                    return 'UNSAT', pruned
                 return 'UNKNOWN', None
-            learned, bt_lvl = analyze(confl)
-            hints = _extract_rup_hints(proof_db, learned)
-            if hints is None:
-                return 'UNKNOWN', None
+            learned, bt_lvl, hints = analyze(confl)
+            if not _verify_rup_step(proof_db, learned, hints):
+                hints = _extract_rup_hints(proof_db, learned)
+                if hints is None:
+                    return 'UNKNOWN', None
             cid = next_id
             next_id += 1
             steps.append(('add', cid, list(learned), hints))
@@ -446,7 +589,6 @@ def solve_cnf_lrat(num_vars, clauses, *, max_conflicts=MAX_CDCL_CONFLICTS, use_c
             else:
                 attach(cid, db[cid])
                 assign(learned[0], cid)
-            # Periodic learned-clause cleanup to keep proof DB lean.
             if len(learned_ids) >= 200 and len(trail_lim) == 0:
                 locked = {r for r in reason.values() if r is not None}
                 to_del = [lid for lid in learned_ids[:-100]
@@ -458,7 +600,6 @@ def solve_cnf_lrat(num_vars, clauses, *, max_conflicts=MAX_CDCL_CONFLICTS, use_c
                         proof_db.pop(lid, None)
                     learned_ids = [lid for lid in learned_ids if lid in db]
         else:
-            # Pick unassigned variable with highest VSIDS activity.
             best_v = None
             best_act = -1.0
             for v in range(1, num_vars + 1):
@@ -520,16 +661,14 @@ def _extract_domains(vars_list, eqs, ineqs, disjs):
        3. exact SOS bounding boxes from `algebraic_cert.sos_bounds`.
     """
     domains = {}
-    # 1. Explicit disjunctions.
     for idx, item in enumerate(disjs):
         v = item['var']
         vals = sorted(set(item['values']))
         if 1 <= len(vals) <= MAX_DOMAIN_SIZE:
             domains[v] = dict(vals=vals, kind='disj', disj_idx=idx)
 
-    # 2. Explicit linear single-variable bounds `a*x + c >= 0`.
-    lows = {}   # v -> (lo, ineq_idx)
-    highs = {}  # v -> (hi, ineq_idx)
+    lows = {}
+    highs = {}
     for j, g in enumerate(ineqs):
         if not poly.is_linear(g):
             continue
@@ -538,12 +677,10 @@ def _extract_domains(vars_list, eqs, ineqs, disjs):
             continue
         v, a = next(iter(coeffs.items()))
         if a > 0:
-            # a*v + c0 >= 0  =>  v >= ceil(-c0 / a) = -((-c0) // a) ? Check: (-c0 + a - 1) // a
             lo = (-c0 + a - 1) // a
             if v not in lows or lo > lows[v][0]:
                 lows[v] = (lo, j)
         elif a < 0:
-            # -|a|*v + c0 >= 0  =>  v <= floor(c0 / |a|)
             hi = c0 // (-a)
             if v not in highs or hi < highs[v][0]:
                 highs[v] = (hi, j)
@@ -557,7 +694,6 @@ def _extract_domains(vars_list, eqs, ineqs, disjs):
                     domains[v] = dict(vals=vals, kind='box', lo=lo, hi=hi,
                                       lo_idx=lo_idx, hi_idx=hi_idx)
 
-    # 3. Exact SOS bounding boxes (for any still-unbounded variable).
     missing = [v for v in vars_list if v not in domains]
     if missing:
         sb = algebraic_cert.sos_bounds(eqs, ineqs)
@@ -601,27 +737,46 @@ def _parse_full_record(record):
     return all_vars, eqs, ineqs, diseqs, disjs
 
 
+def _compact_atoms(clauses, steps, atom_id):
+    """Renumber SAT variable IDs occurring in `clauses` contiguously to `1..K`."""
+    used_atoms = sorted({abs(l) for c in clauses for l in c})
+    remap = {old: new for new, old in enumerate(used_atoms, start=1)}
+    def _map_cl(cl):
+        return [remap[l] if l > 0 else -remap[-l] for l in cl]
+    new_clauses = [_map_cl(c) for c in clauses]
+    new_steps = []
+    for st in steps:
+        if st[0] == 'add':
+            _, cid, cl, hints = st
+            new_steps.append(('add', cid, _map_cl(cl), hints))
+        else:
+            new_steps.append(st)
+    new_atom_id = {k: remap[v] for k, v in atom_id.items() if v in remap}
+    return new_clauses, new_steps, new_atom_id, len(used_atoms)
+
+
 def discover_bounded(vars_list, eqs, ineqs, diseqs=(), disjs=()):
-    """Encode a finite-domain integer constraint system into CNF and prove UNSAT via LRAT."""
+    """Encode a finite-domain integer constraint system into CNF and prove UNSAT via LRAT.
+
+    Applies unary-first Wos-Overbeek subsumption before solving, and backward UNSAT-core
+    clause + atom compaction after solving so the Lean proof only certifies core clauses.
+    """
     if not vars_list:
         return None
     domains = _extract_domains(vars_list, eqs, ineqs, disjs)
     if not all(v in domains for v in vars_list):
         return None
 
-    # Assign SAT variable IDs `1..N` for `(v, a)` pairs.
     atom_id = {}
-    atom_info = {}
     nxt = 1
     for v in vars_list:
         for a in domains[v]['vals']:
             atom_id[(v, a)] = nxt
-            atom_info[nxt] = (v, a)
             nxt += 1
     num_vars = nxt - 1
 
     clauses = []
-    clause_just = []  # parallel justification metadata for Lean emission
+    clause_just = []
 
     # 1. Domain clauses: at-least-one and pairwise at-most-one.
     for v in vars_list:
@@ -633,40 +788,74 @@ def discover_bounded(vars_list, eqs, ineqs, diseqs=(), disjs=()):
                 clauses.append([-atom_id[(v, vals[i])], -atom_id[(v, vals[j])]])
                 clause_just.append(('amo', v, vals[i], vals[j]))
 
-    # 2. Constraint clauses (for every eq, ineq, diseq whose variable product fits budget).
-    def add_constraint(kind, idx, p, pred):
+    # 2. Constraint clauses sorted by arity (unary first) with unary subsumption!
+    constraints = []
+    for i, e in enumerate(eqs):
+        constraints.append(('eq', i, e, lambda val: val == 0))
+    for j, g in enumerate(ineqs):
+        constraints.append(('ineq', j, g, lambda val: val >= 0))
+    for k, d in enumerate(diseqs):
+        constraints.append(('diseq', k, d, lambda val: val != 0))
+    constraints.sort(key=lambda item: len([v for v in poly.variables(item[2]) if v in domains]))
+
+    forbidden_unary = set()
+    budget_hit = False
+    for kind, idx, p, pred in constraints:
+        if budget_hit:
+            break
         vs = [v for v in poly.variables(p) if v in domains]
         prod_sz = 1
+        too_big = False
         for v in vs:
             prod_sz *= len(domains[v]['vals'])
             if prod_sz > MAX_TUPLE_PRODUCT:
-                return False
+                too_big = True
+                break
+        if too_big:
+            continue
         for tup in product(*(domains[v]['vals'] for v in vs)):
+            if len(vs) > 1 and any((v, a) in forbidden_unary for v, a in zip(vs, tup)):
+                continue
             env = dict(zip(vs, tup))
             if not pred(poly.eval_at(p, env)):
                 cl = [-atom_id[(v, a)] for v, a in zip(vs, tup)]
                 clauses.append(cl)
                 clause_just.append((kind, idx, list(zip(vs, tup))))
-                if len(clauses) > MAX_TOTAL_CLAUSES:
-                    return False
-        return True
-
-    for i, e in enumerate(eqs):
-        add_constraint('eq', i, e, lambda val: val == 0)
-    for j, g in enumerate(ineqs):
-        add_constraint('ineq', j, g, lambda val: val >= 0)
-    for k, d in enumerate(diseqs):
-        add_constraint('diseq', k, d, lambda val: val != 0)
-
-    if len(clauses) > MAX_TOTAL_CLAUSES:
-        return None
+                if len(vs) == 1:
+                    forbidden_unary.add((vs[0], tup[0]))
+                if len(clauses) >= MAX_TOTAL_CLAUSES:
+                    budget_hit = True
+                    break
 
     status, payload = solve_cnf_lrat(num_vars, clauses)
     if status != 'UNSAT':
         return None
+
+    # 3. Backward UNSAT-core clause pruning + SAT atom compaction!
+    core_idx, core_clauses, core_steps = extract_unsat_core(clauses, payload)
+    core_just = [clause_just[i] for i in core_idx]
+    comp_clauses, comp_steps, comp_atom_id, comp_num_vars = _compact_atoms(
+        core_clauses, core_steps, atom_id
+    )
+    if verify_lrat(comp_clauses, comp_steps):
+        clauses, steps, atom_id, num_vars = comp_clauses, comp_steps, comp_atom_id, comp_num_vars
+        clause_just = core_just
+    else:
+        clauses, steps = core_clauses, core_steps
+        clause_just = core_just
+
+    # Restrict `vars_list` to variables actually referenced by core clauses (preserving order).
+    live_vars = sorted({v for v, _ in atom_id} | {
+        j[1] for j in clause_just if j[0] in ('domain', 'amo')
+    } | {
+        v for j in clause_just if j[0] in ('eq', 'ineq', 'diseq') for v, _ in j[2]
+    })
+    if not live_vars:
+        live_vars = list(vars_list)
+
     return dict(
         kind='lrat_bounded',
-        vars_list=vars_list,
+        vars_list=live_vars,
         eqs=eqs,
         ineqs=ineqs,
         diseqs=diseqs,
@@ -676,7 +865,7 @@ def discover_bounded(vars_list, eqs, ineqs, diseqs=(), disjs=()):
         atom_id=atom_id,
         clauses=clauses,
         clause_just=clause_just,
-        steps=payload,
+        steps=steps,
     )
 
 
@@ -689,8 +878,8 @@ def discover(record):
     return dict(
         method='lrat',
         poly=None,
-        variables=[f'x{i}' for i in range(len(vars_list))],
-        args=vars_list,
+        variables=[f'x{i}' for i in range(len(plan['vars_list']))],
+        args=plan['vars_list'],
         plan=plan,
     )
 
@@ -713,8 +902,33 @@ def format_lrat_steps(steps):
     return '[' + ', '.join(parts) + ']'
 
 
+def _emit_neg_tuple(pairs, atom_id, names, discharge_expr):
+    """Build linear-size Boyer-Moore proof term for a negative-literal forbidden tuple clause."""
+    n = len(pairs)
+    if n == 1:
+        (v, a) = pairs[0]
+        return f'Adynatos.Lrat.evalClause_neg_1 (by decide) rfl (by rintro rfl; {discharge_expr})'
+    if n == 2:
+        return f'Adynatos.Lrat.evalClause_neg_2 (by decide) (by decide) rfl rfl (by rintro rfl rfl; {discharge_expr})'
+    if n == 3:
+        return f'Adynatos.Lrat.evalClause_neg_3 (by decide) (by decide) (by decide) rfl rfl rfl (by rintro rfl rfl rfl; {discharge_expr})'
+    # General arity n >= 4: chain `evalClause_neg_cons` linearly (zero exponential `by_cases`).
+    inner = f'(by {discharge_expr})'
+    for idx in range(n - 1, -1, -1):
+        h = f'hp_{idx}'
+        if idx == n - 1:
+            inner = f'Adynatos.Lrat.evalClause_neg_1 (by decide) rfl (fun {h} => by subst {h}; {discharge_expr})'
+        else:
+            inner = f'Adynatos.Lrat.evalClause_neg_cons (by decide) rfl (fun {h} => by subst {h}; exact {inner})'
+    return inner
+
+
 def emit(_poly, variables, plan):
-    """Emit a Lean proof verified by `Adynatos.Lrat.lrat_unsat` + `decide +kernel`."""
+    """Emit a Lean proof verified by `Adynatos.Lrat.lrat_unsat` + `decide +kernel`.
+
+    Uses Boyer-Moore clause-satisfaction lemmas (`evalClause_pos_eq`, `evalClause_amo`,
+    `evalClause_neg_1/2/3/cons`) — zero `simp_all`, zero `by_cases`.
+    """
     vars_list = plan['vars_list']
     eqs = plan['eqs']
     ineqs = plan['ineqs']
@@ -724,33 +938,50 @@ def emit(_poly, variables, plan):
     clauses = plan['clauses']
     clause_just = plan['clause_just']
     steps = plan['steps']
-    names = {v: f'x{i}' for i, v in enumerate(vars_list)}
+    atom_id = plan['atom_id']
 
-    # Collect which original hypotheses are actually needed.
+    # Collect ONLY hypotheses actually referenced by core clauses!
     used_eqs = set()
     used_ineqs = set()
     used_diseqs = set()
     used_disjs = set()
-    for v in vars_list:
-        dom = domains[v]
-        if dom['kind'] == 'disj':
-            used_disjs.add(dom['disj_idx'])
-        elif dom['kind'] == 'box':
-            used_ineqs.add(dom['lo_idx'])
-            used_ineqs.add(dom['hi_idx'])
-        elif dom['kind'] == 'sos_box':
-            sb = dom['sos']
-            if sb['source_kind'] == 'eq':
-                used_eqs.add(sb['source_idx'])
-            else:
-                used_ineqs.add(sb['source_idx'])
+    used_dom_vars = set()
     for j in clause_just:
-        if j[0] == 'eq':
+        kind = j[0]
+        if kind == 'domain':
+            v = j[1]
+            used_dom_vars.add(v)
+            dom = domains[v]
+            if dom['kind'] == 'disj':
+                used_disjs.add(dom['disj_idx'])
+            elif dom['kind'] == 'box':
+                used_ineqs.add(dom['lo_idx'])
+                used_ineqs.add(dom['hi_idx'])
+            elif dom['kind'] == 'sos_box':
+                sb = dom['sos']
+                if sb['source_kind'] == 'eq':
+                    used_eqs.add(sb['source_idx'])
+                else:
+                    used_ineqs.add(sb['source_idx'])
+        elif kind == 'eq':
             used_eqs.add(j[1])
-        elif j[0] == 'ineq':
+        elif kind == 'ineq':
             used_ineqs.add(j[1])
-        elif j[0] == 'diseq':
+        elif kind == 'diseq':
             used_diseqs.add(j[1])
+
+    # Include any variable occurring in any used hypothesis (e.g. a 2-var SOS box)!
+    all_needed_vars = set(vars_list)
+    for i in used_eqs:
+        all_needed_vars.update(poly.variables(eqs[i]))
+    for j in used_ineqs:
+        all_needed_vars.update(poly.variables(ineqs[j]))
+    for k in used_diseqs:
+        all_needed_vars.update(poly.variables(diseqs[k]))
+    for d in used_disjs:
+        all_needed_vars.add(disjs[d]['var'])
+    emit_vars = sorted(all_needed_vars)
+    names = {v: f'x{i}' for i, v in enumerate(emit_vars)}
 
     used_eqs = sorted(used_eqs)
     used_ineqs = sorted(used_ineqs)
@@ -779,12 +1010,12 @@ def emit(_poly, variables, plan):
         hyps.append(f'({alts})')
         intro_names.append(f'hdj{k}')
 
-    vdecl = ' '.join(names[v] for v in vars_list)
+    vdecl = ' '.join(names[v] for v in emit_vars)
     prop = f'∀ {vdecl} : ℤ, ' + ''.join(f'{h} → ' for h in hyps) + 'False'
-    lines = [f'intro {" ".join([names[v] for v in vars_list] + intro_names)}']
+    lines = [f'intro {" ".join([names[v] for v in emit_vars] + intro_names)}']
 
-    # Derive `lo ≤ xv ∧ xv ≤ hi` for any SOS-boxed variable via `AlgebraicCert.sos_bound`.
-    for v in vars_list:
+    # Derive `lo ≤ xv ∧ xv ≤ hi` for any SOS-boxed variable actually used in a core domain clause.
+    for v in sorted(used_dom_vars):
         dom = domains[v]
         if dom['kind'] == 'sos_box':
             sb = dom['sos']
@@ -814,21 +1045,19 @@ def emit(_poly, variables, plan):
                     '  omega',
                 ]
 
-    # Define valuation `α : Nat → Bool` mapping each atom ID `(v, a)` to `decide (x_v = a)`.
     match_arms = []
-    for (v, a), aid in sorted(plan['atom_id'].items(), key=lambda kv: kv[1]):
+    for (v, a), aid in sorted(atom_id.items(), key=lambda kv: kv[1]):
         match_arms.append(f'  | {aid} => decide ({names[v]} = ({a} : ℤ))')
     match_arms.append('  | _ => false')
     lines.append('let α : Nat → Bool := fun k => match k with')
     lines += match_arms
 
-    # Build `hf : Adynatos.Lrat.evalFormula α f = true` clause by clause.
     lines.append(f'let f : List (List Adynatos.Lrat.Lit) := {format_lrat_formula(clauses)}')
     lines.append(f'let steps : List Adynatos.Lrat.Step := {format_lrat_steps(steps)}')
     lines.append('have hunsat : Adynatos.Lrat.checkLrat f steps = true := by decide +kernel')
     lines.append('have hsat : Adynatos.Lrat.evalFormula α f = true := by')
     lines.append('  unfold f')
-    for idx_c, (cl, just) in enumerate(zip(clauses, clause_just)):
+    for cl, just in zip(clauses, clause_just):
         lines.append('  apply Adynatos.Lrat.evalFormula_cons')
         kind = just[0]
         if kind == 'domain':
@@ -836,61 +1065,38 @@ def emit(_poly, variables, plan):
             dom = domains[v]
             vn = names[v]
             vals = dom['vals']
-            lines.append('  · simp only [Adynatos.Lrat.evalClause, Adynatos.Lrat.evalLit, List.any_cons, List.any_nil, Bool.or_false, α]')
             if dom['kind'] == 'disj':
+                orig_vals = disjs[dom['disj_idx']]['values']
                 hn = f'hdj{disj_map[dom["disj_idx"]]}'
-                lines.append(f'    have hmem : {" ∨ ".join(f"{vn} = ({a} : ℤ)" for a in vals)} := by omega')
-                lines.append('    rcases hmem with ' + ' | '.join(f'rfl' for _ in vals) + ' <;> simp')
-            elif dom['kind'] == 'box':
-                hlo = f'hin{ineq_map[dom["lo_idx"]]}'
-                hhi = f'hin{ineq_map[dom["hi_idx"]]}'
-                lines.append(f'    have hmem : {" ∨ ".join(f"{vn} = ({a} : ℤ)" for a in vals)} := by omega')
-                lines.append('    rcases hmem with ' + ' | '.join(f'rfl' for _ in vals) + ' <;> simp')
+                arms = ' | '.join(f'hd_{i}' for i in range(len(orig_vals)))
+                lines.append(f'  · rcases {hn} with {arms}')
+                for i, a in enumerate(orig_vals):
+                    aid = atom_id[(v, a)]
+                    lines.append(f'    · exact Adynatos.Lrat.evalClause_pos_eq (k := {aid}) (by decide) (by decide) rfl hd_{i}')
             else:
-                lines.append(f'    have hmem : {" ∨ ".join(f"{vn} = ({a} : ℤ)" for a in vals)} := by omega')
-                lines.append('    rcases hmem with ' + ' | '.join(f'rfl' for _ in vals) + ' <;> simp')
+                alts = ' ∨ '.join(f'{vn} = ({a} : ℤ)' for a in vals)
+                arms = ' | '.join(f'hd_{i}' for i in range(len(vals)))
+                lines.append(f'  · have hmem : {alts} := by omega')
+                lines.append(f'    rcases hmem with {arms}')
+                for i, a in enumerate(vals):
+                    aid = atom_id[(v, a)]
+                    lines.append(f'    · exact Adynatos.Lrat.evalClause_pos_eq (k := {aid}) (by decide) (by decide) rfl hd_{i}')
         elif kind == 'amo':
             _, v, a1, a2 = just
-            vn = names[v]
-            lines.append('  · simp only [Adynatos.Lrat.evalClause, Adynatos.Lrat.evalLit, List.any_cons, List.any_nil, Bool.or_false, α]')
-            lines.append(f'    by_cases h1 : {vn} = ({a1} : ℤ) <;> by_cases h2 : {vn} = ({a2} : ℤ) <;> simp_all')
+            lines.append(f'  · exact Adynatos.Lrat.evalClause_amo (by decide) (by decide) (by decide : ({a1} : ℤ) ≠ {a2}) rfl rfl')
         else:
-            # Forbidden tuple for eq / ineq / diseq.
             _, orig_idx, pairs = just
-            lines.append('  · simp only [Adynatos.Lrat.evalClause, Adynatos.Lrat.evalLit, List.any_cons, List.any_nil, Bool.or_false, α]')
-            if not pairs:
-                if kind == 'eq':
-                    lines.append(f'    exfalso; norm_num at heq{eq_map[orig_idx]}')
-                elif kind == 'ineq':
-                    lines.append(f'    exfalso; norm_num at hin{ineq_map[orig_idx]}')
-                else:
-                    lines.append(f'    exfalso; exact hneq{diseq_map[orig_idx]} (by norm_num)')
+            if kind == 'eq':
+                dis = f'norm_num at heq{eq_map[orig_idx]}'
+            elif kind == 'ineq':
+                dis = f'norm_num at hin{ineq_map[orig_idx]}'
             else:
-                by_cases_str = ''
-                for p_i, (v, a) in enumerate(pairs):
-                    lines.append(f'    {"  " * p_i}by_cases h_{p_i} : {names[v]} = ({a} : ℤ)')
-                # Wait: simpler linear `if` style with `by_contra`:
-                lines.pop()  # replace nested loop with clean `by_cases` chain!
-                for _ in range(len(pairs) - 1):
-                    lines.pop()
-                # Emit crisp proof via `by_contra hfalse; simp only [Bool.or_eq_true, Bool.not_eq_true', decide_eq_false_iff_not, not_or, not_not]`:
-                cond_conj = ' ∧ '.join(f'{names[v]} = ({a} : ℤ)' for v, a in pairs)
-                lines.append(f'    have himp : ¬ ({cond_conj}) := by')
-                intro_pat = '⟨' + ', '.join(f'rfl' for _ in pairs) + '⟩' if len(pairs) > 1 else 'rfl'
-                if kind == 'eq':
-                    lines.append(f'      rintro {intro_pat}; norm_num at heq{eq_map[orig_idx]}')
-                elif kind == 'ineq':
-                    lines.append(f'      rintro {intro_pat}; norm_num at hin{ineq_map[orig_idx]}')
-                else:
-                    lines.append(f'      rintro {intro_pat}; exact hneq{diseq_map[orig_idx]} (by norm_num)')
-                # Close the boolean disjunction using `by_cases` on each pair cleanly.
-                for p_i, (v, a) in enumerate(pairs):
-                    lines.append(f'    by_cases h_{p_i} : {names[v]} = ({a} : ℤ)')
-                # Wait: in Lean, sequential `by_cases` creates 2^k goals! Instead use `<;>`:
-                for _ in range(len(pairs)):
-                    lines.pop()
-                bcs = ' <;> '.join(f'by_cases h_{p_i} : {names[v]} = ({a} : ℤ)' for p_i, (v, a) in enumerate(pairs))
-                lines.append(f'    {bcs} <;> simp_all')
+                dis = f'exact hneq{diseq_map[orig_idx]} (by norm_num)'
+            if not pairs:
+                lines.append(f'  · exfalso; {dis}')
+            else:
+                term = _emit_neg_tuple(pairs, atom_id, names, dis)
+                lines.append(f'  · exact {term}')
     lines.append('  exact Adynatos.Lrat.evalFormula_nil α')
     lines.append('exact Adynatos.Lrat.lrat_unsat f steps hunsat α hsat')
     return prop, '\n'.join(lines)

@@ -1,4 +1,3 @@
-import Mathlib.NumberTheory.FLT.Four
 import Mathlib.NumberTheory.PythagoreanTriples
 import Mathlib.NumberTheory.LegendreSymbol.QuadraticReciprocity
 import Mathlib.Data.Nat.Factorization.Basic
@@ -379,6 +378,47 @@ theorem not_three_mod_four_dvd_sum_sq {x y : ℤ} (hcop : IsCoprime x y) {p : �
   have hnot : ¬ IsSquare (-1 : ZMod p) := (ZMod.exists_sq_eq_neg_one_iff (p := p)).not.mpr (by omega)
   exact hnot hsq
 
+/-- If `x * y = K * w^4` with `0 < x, 0 < y, 0 < K, w ≠ 0`, `IsCoprime x y`, and `IsCoprime x K`,
+    then `x` is a fourth power of a positive integer. -/
+theorem fourth_power_of_coprime_mul {x y K w : ℤ} (hx : 0 < x) (hy : 0 < y) (hK : 0 < K)
+    (hw : w ≠ 0) (hxy : IsCoprime x y) (hxK : IsCoprime x K) (heq : x * y = K * w ^ 4) :
+    ∃ t : ℤ, 0 < t ∧ x = t ^ 4 := by
+  obtain ⟨d, u', hd, hu', hxu, hfree⟩ := fourth_power_decomp x hx
+  suffices hd1 : d = 1 by exact ⟨u', hu', by rw [hxu, hd1, one_mul]⟩
+  by_contra hne1
+  obtain ⟨q, hq, hqd⟩ := Nat.exists_prime_and_dvd (show d.natAbs ≠ 1 by omega)
+  have hqd' : (q : ℤ) ∣ d := Int.natCast_dvd.mpr hqd
+  have hqx : (q : ℤ) ∣ x := dvd_trans hqd' ⟨u' ^ 4, hxu⟩
+  have hqz : Prime (q : ℤ) := Nat.prime_iff_prime_int.mp hq
+  have hqnK : ¬ (q : ℤ) ∣ K := fun h => hqz.not_isUnit (hxK.isUnit_of_dvd' hqx h)
+  have hqny : ¬ (q : ℤ) ∣ y := fun h => hqz.not_isUnit (hxy.isUnit_of_dvd' hqx h)
+  have hx_pos : 0 < x.natAbs := Int.natAbs_pos.mpr hx.ne'
+  have hy_pos : 0 < y.natAbs := Int.natAbs_pos.mpr hy.ne'
+  have hK_pos : 0 < K.natAbs := Int.natAbs_pos.mpr hK.ne'
+  have hw_pos : 0 < w.natAbs := Int.natAbs_pos.mpr hw
+  have heq_nat : x.natAbs * y.natAbs = K.natAbs * w.natAbs ^ 4 := by
+    simpa [Int.natAbs_mul, Int.natAbs_pow] using congrArg Int.natAbs heq
+  have hv_eq := congrArg (fun k => k.factorization q) heq_nat
+  simp only [Nat.factorization_mul hx_pos.ne' hy_pos.ne',
+    Nat.factorization_mul hK_pos.ne' (pow_ne_zero 4 hw_pos.ne'),
+    Nat.factorization_pow, FunLike.coe_add, FunLike.coe_smul, Pi.add_apply, Pi.smul_apply, smul_eq_mul] at hv_eq
+  have hvy : y.natAbs.factorization q = 0 :=
+    Nat.factorization_eq_zero_of_not_dvd (mt Int.natCast_dvd.mpr hqny)
+  have hvK : K.natAbs.factorization q = 0 :=
+    Nat.factorization_eq_zero_of_not_dvd (mt Int.natCast_dvd.mpr hqnK)
+  rw [hvy, hvK, add_zero, zero_add] at hv_eq
+  have hxu_nat : x.natAbs = d.natAbs * u'.natAbs ^ 4 := by
+    simpa [Int.natAbs_mul, Int.natAbs_pow] using congrArg Int.natAbs hxu
+  have hvx : x.natAbs.factorization q = d.natAbs.factorization q + 4 * u'.natAbs.factorization q := by
+    rw [hxu_nat, Nat.factorization_mul (Int.natAbs_pos.mpr hd.ne').ne'
+          (pow_ne_zero 4 (Int.natAbs_pos.mpr hu'.ne').ne'),
+        Nat.factorization_pow, FunLike.coe_add, FunLike.coe_smul, Pi.add_apply, Pi.smul_apply, smul_eq_mul]
+  have hvd_pos : 0 < d.natAbs.factorization q :=
+    hq.factorization_pos_of_dvd (Int.natAbs_pos.mpr hd.ne').ne' hqd
+  have hvd_ge4 : 4 ≤ d.natAbs.factorization q := by omega
+  have hq4d : q ^ 4 ∣ d.natAbs := dvd_trans (Nat.pow_dvd_pow q hvd_ge4) (Nat.ordProj_dvd d.natAbs q)
+  exact hfree q hq (by exact_mod_cast (Int.natCast_dvd.mpr hq4d))
+
 /-- Sophie Germain closer for `u^8 + 4 * v^8 = K * w^4` with `K = p^e` (`p` odd prime, `K ≠ 5`),
     `u ≠ 0, v ≠ 0, w ≠ 0`, `IsCoprime u (2 * v)`. -/
 theorem close_sophie_germain {K u v w : ℤ} {p : ℕ} (hp : p.Prime) (_hpodd : p ≠ 2)
@@ -436,57 +476,15 @@ theorem close_sophie_germain {K u v w : ℤ} {p : ℕ} (hp : p.Prime) (_hpodd : 
     have hpz : Prime (p : ℤ) := Nat.prime_iff_prime_int.mp hp
     have hnotboth : ¬ ((p : ℤ) ∣ a ∧ (p : ℤ) ∣ b) := fun ⟨h1, h2⟩ =>
       hpz.not_isUnit (hab.isUnit_of_dvd' h1 h2)
-    have extract : ∀ x y : ℤ, 0 < x → IsCoprime x y → ¬ (p : ℤ) ∣ x → x * y = K * w ^ 4 →
-        ∃ t : ℤ, x = t ^ 4 := by
-      intro x y hx hxy hnpx hxyeq
-      have hcop_xK : IsCoprime x K :=
-        ((hpz.coprime_iff_not_dvd.mpr hnpx).symm.pow_right (n := 4)).of_isCoprime_of_dvd_right hK
-      obtain ⟨d, u', hd, hu', hxu, hfree⟩ := fourth_power_decomp x hx
-      suffices hd1 : d = 1 by
-        exact ⟨u', by rw [hxu, hd1, one_mul]⟩
-      by_contra hne1
-      obtain ⟨q, hq, hqd⟩ := Nat.exists_prime_and_dvd (show d.natAbs ≠ 1 by omega)
-      have hqd' : (q : ℤ) ∣ d := Int.natCast_dvd.mpr hqd
-      have hqx : (q : ℤ) ∣ x := dvd_trans hqd' ⟨u' ^ 4, hxu⟩
-      have hqz : Prime (q : ℤ) := Nat.prime_iff_prime_int.mp hq
-      have hqnK : ¬ (q : ℤ) ∣ K := fun h => hqz.not_isUnit (hcop_xK.isUnit_of_dvd' hqx h)
-      have hqny : ¬ (q : ℤ) ∣ y := fun h => hqz.not_isUnit (hxy.isUnit_of_dvd' hqx h)
-      have hx_pos : 0 < x.natAbs := Int.natAbs_pos.mpr hx.ne'
-      have hy_pos : 0 < y.natAbs := by
-        have : y ≠ 0 := by
-          rintro rfl; simp at hxyeq
-          rcases hxyeq with h | h
-          · exact hKpos.ne' h
-          · exact hw h
-        exact Int.natAbs_pos.mpr this
-      have hK_pos : 0 < K.natAbs := Int.natAbs_pos.mpr hKpos.ne'
-      have hw_pos : 0 < w.natAbs := Int.natAbs_pos.mpr hw
-      have heq_nat : x.natAbs * y.natAbs = K.natAbs * w.natAbs ^ 4 := by
-        have h1 : (x * y).natAbs = (K * w ^ 4).natAbs := congrArg Int.natAbs hxyeq
-        simpa [Int.natAbs_mul, Int.natAbs_pow] using h1
-      have hv_eq := congrArg (fun k => k.factorization q) heq_nat
-      simp only [Nat.factorization_mul hx_pos.ne' hy_pos.ne',
-        Nat.factorization_mul hK_pos.ne' (pow_ne_zero 4 hw_pos.ne'),
-        Nat.factorization_pow, FunLike.coe_add, FunLike.coe_smul, Pi.add_apply, Pi.smul_apply, smul_eq_mul] at hv_eq
-      have hvy : y.natAbs.factorization q = 0 :=
-        Nat.factorization_eq_zero_of_not_dvd (mt Int.natCast_dvd.mpr hqny)
-      have hvK : K.natAbs.factorization q = 0 :=
-        Nat.factorization_eq_zero_of_not_dvd (mt Int.natCast_dvd.mpr hqnK)
-      rw [hvy, hvK, add_zero, zero_add] at hv_eq
-      have hxu_nat : x.natAbs = d.natAbs * u'.natAbs ^ 4 := by
-        simpa [Int.natAbs_mul, Int.natAbs_pow] using congrArg Int.natAbs hxu
-      have hvx : x.natAbs.factorization q = d.natAbs.factorization q + 4 * u'.natAbs.factorization q := by
-        rw [hxu_nat, Nat.factorization_mul (Int.natAbs_pos.mpr hd.ne').ne'
-              (pow_ne_zero 4 (Int.natAbs_pos.mpr hu'.ne').ne'),
-            Nat.factorization_pow, FunLike.coe_add, FunLike.coe_smul, Pi.add_apply, Pi.smul_apply, smul_eq_mul]
-      have hvd_pos : 0 < d.natAbs.factorization q :=
-        hq.factorization_pos_of_dvd (Int.natAbs_pos.mpr hd.ne').ne' hqd
-      have hvd_ge4 : 4 ≤ d.natAbs.factorization q := by omega
-      have hq4d : q ^ 4 ∣ d.natAbs := dvd_trans (Nat.pow_dvd_pow q hvd_ge4) (Nat.ordProj_dvd d.natAbs q)
-      exact hfree q hq (by exact_mod_cast (Int.natCast_dvd.mpr hq4d))
     by_cases hpa : (p : ℤ) ∣ a
-    · exact Or.inr (extract b a hb hab.symm (fun hpb => hnotboth ⟨hpa, hpb⟩) (mul_comm a b ▸ heqab))
-    · exact Or.inl (extract a b ha hab hpa heqab)
+    · have hcop_bK : IsCoprime b K :=
+        ((hpz.coprime_iff_not_dvd.mpr (fun hpb => hnotboth ⟨hpa, hpb⟩)).symm.pow_right (n := 4)).of_isCoprime_of_dvd_right hK
+      obtain ⟨t, _, ht⟩ := fourth_power_of_coprime_mul hb ha hKpos hw hab.symm hcop_bK (mul_comm a b ▸ heqab)
+      exact Or.inr ⟨t, ht⟩
+    · have hcop_aK : IsCoprime a K :=
+        ((hpz.coprime_iff_not_dvd.mpr hpa).symm.pow_right (n := 4)).of_isCoprime_of_dvd_right hK
+      obtain ⟨t, _, ht⟩ := fourth_power_of_coprime_mul ha hb hKpos hw hab hcop_aK heqab
+      exact Or.inl ⟨t, ht⟩
   rcases hpow4 f1 f2 hf1_pos hf2_pos hcop_f hfac with ⟨t, ht⟩ | ⟨t, ht⟩
   · have ht0 : t ≠ 0 := by rintro rfl; simp at ht; omega
     have hsum : u ^ 2 + v ^ 2 ≠ 0 := by positivity
@@ -527,47 +525,6 @@ theorem close_sophie_germain {K u v w : ℤ} {p : ℕ} (hp : p.Prime) (_hpodd : 
       rw [hKw, mul_one] at h5w
       exact hK5 h5w.symm
     · exact not_fermat_4_sub_4_sq t v (u ^ 2 - v ^ 2) ht0 hv hdiff (by unfold f2 at ht; linear_combination -ht)
-
-/-- If `x * y = K * w^4` with `0 < x, 0 < y, 0 < K, w ≠ 0`, `IsCoprime x y`, and `IsCoprime x K`,
-    then `x` is a fourth power of a positive integer. -/
-theorem fourth_power_of_coprime_mul {x y K w : ℤ} (hx : 0 < x) (hy : 0 < y) (hK : 0 < K)
-    (hw : w ≠ 0) (hxy : IsCoprime x y) (hxK : IsCoprime x K) (heq : x * y = K * w ^ 4) :
-    ∃ t : ℤ, 0 < t ∧ x = t ^ 4 := by
-  obtain ⟨d, u', hd, hu', hxu, hfree⟩ := fourth_power_decomp x hx
-  suffices hd1 : d = 1 by exact ⟨u', hu', by rw [hxu, hd1, one_mul]⟩
-  by_contra hne1
-  obtain ⟨q, hq, hqd⟩ := Nat.exists_prime_and_dvd (show d.natAbs ≠ 1 by omega)
-  have hqd' : (q : ℤ) ∣ d := Int.natCast_dvd.mpr hqd
-  have hqx : (q : ℤ) ∣ x := dvd_trans hqd' ⟨u' ^ 4, hxu⟩
-  have hqz : Prime (q : ℤ) := Nat.prime_iff_prime_int.mp hq
-  have hqnK : ¬ (q : ℤ) ∣ K := fun h => hqz.not_isUnit (hxK.isUnit_of_dvd' hqx h)
-  have hqny : ¬ (q : ℤ) ∣ y := fun h => hqz.not_isUnit (hxy.isUnit_of_dvd' hqx h)
-  have hx_pos : 0 < x.natAbs := Int.natAbs_pos.mpr hx.ne'
-  have hy_pos : 0 < y.natAbs := Int.natAbs_pos.mpr hy.ne'
-  have hK_pos : 0 < K.natAbs := Int.natAbs_pos.mpr hK.ne'
-  have hw_pos : 0 < w.natAbs := Int.natAbs_pos.mpr hw
-  have heq_nat : x.natAbs * y.natAbs = K.natAbs * w.natAbs ^ 4 := by
-    simpa [Int.natAbs_mul, Int.natAbs_pow] using congrArg Int.natAbs heq
-  have hv_eq := congrArg (fun k => k.factorization q) heq_nat
-  simp only [Nat.factorization_mul hx_pos.ne' hy_pos.ne',
-    Nat.factorization_mul hK_pos.ne' (pow_ne_zero 4 hw_pos.ne'),
-    Nat.factorization_pow, FunLike.coe_add, FunLike.coe_smul, Pi.add_apply, Pi.smul_apply, smul_eq_mul] at hv_eq
-  have hvy : y.natAbs.factorization q = 0 :=
-    Nat.factorization_eq_zero_of_not_dvd (mt Int.natCast_dvd.mpr hqny)
-  have hvK : K.natAbs.factorization q = 0 :=
-    Nat.factorization_eq_zero_of_not_dvd (mt Int.natCast_dvd.mpr hqnK)
-  rw [hvy, hvK, add_zero, zero_add] at hv_eq
-  have hxu_nat : x.natAbs = d.natAbs * u'.natAbs ^ 4 := by
-    simpa [Int.natAbs_mul, Int.natAbs_pow] using congrArg Int.natAbs hxu
-  have hvx : x.natAbs.factorization q = d.natAbs.factorization q + 4 * u'.natAbs.factorization q := by
-    rw [hxu_nat, Nat.factorization_mul (Int.natAbs_pos.mpr hd.ne').ne'
-          (pow_ne_zero 4 (Int.natAbs_pos.mpr hu'.ne').ne'),
-        Nat.factorization_pow, FunLike.coe_add, FunLike.coe_smul, Pi.add_apply, Pi.smul_apply, smul_eq_mul]
-  have hvd_pos : 0 < d.natAbs.factorization q :=
-    hq.factorization_pos_of_dvd (Int.natAbs_pos.mpr hd.ne').ne' hqd
-  have hvd_ge4 : 4 ≤ d.natAbs.factorization q := by omega
-  have hq4d : q ^ 4 ∣ d.natAbs := dvd_trans (Nat.pow_dvd_pow q hvd_ge4) (Nat.ordProj_dvd d.natAbs q)
-  exact hfree q hq (by exact_mod_cast (Int.natCast_dvd.mpr hq4d))
 
 /-- Covering-space decomposition of a primitive solution to `A * (x^4 - y^4) = B * z^4`. -/
 theorem covering_decomp {A B x y z : ℤ} (_hA : 0 < A) (_hB : 0 < B)
@@ -767,41 +724,6 @@ theorem odd_prime_val {A B d1 d2 d3 u v w z : ℤ} {p r : ℕ}
   · exfalso; exact hn13 ⟨by omega, by omega⟩
   · exfalso; exact hn12 ⟨by omega, by omega⟩
   · exfalso; exact hn12 ⟨by omega, by omega⟩
-
-/-- Peel off the `p`-part of a positive integer `d` with known `p`-valuation `e`. -/
-theorem peel_prime {d : ℤ} {p e : ℕ} (hp : p.Prime) (hd : 0 < d) (hv : d.natAbs.factorization p = e) :
-    ∃ r : ℤ, 0 < r ∧ d = (p : ℤ) ^ e * r ∧
-      (∀ q : ℕ, q ≠ p → r.natAbs.factorization q = d.natAbs.factorization q) ∧
-      r.natAbs.factorization p = 0 := by
-  have hdvd_nat : p ^ e ∣ d.natAbs := hv ▸ Nat.ordProj_dvd d.natAbs p
-  have hdvd : (p : ℤ) ^ e ∣ d := by exact_mod_cast Int.natCast_dvd.mpr hdvd_nat
-  obtain ⟨r, hr⟩ := hdvd
-  have hpe_pos : (0 : ℤ) < (p : ℤ) ^ e := pow_pos (by exact_mod_cast hp.pos) e
-  have hr_pos : 0 < r := by nlinarith
-  have hnat : d.natAbs = p ^ e * r.natAbs := by
-    simpa [Int.natAbs_mul, Int.natAbs_pow, Int.natAbs_natCast] using congrArg Int.natAbs hr
-  have hfac : ∀ q : ℕ, d.natAbs.factorization q = (p ^ e).factorization q + r.natAbs.factorization q := by
-    intro q
-    rw [hnat, Nat.factorization_mul (pow_ne_zero e hp.ne_zero) (Int.natAbs_pos.mpr hr_pos.ne').ne',
-        FunLike.coe_add, Pi.add_apply]
-  refine ⟨r, hr_pos, hr, ?_, ?_⟩
-  · intro q hqp
-    have hq := hfac q
-    simp [Nat.factorization_pow, hp.factorization, hqp] at hq
-    exact hq.symm
-  · have hq := hfac p
-    rw [hv, Nat.factorization_pow, FunLike.coe_smul, Pi.smul_apply, smul_eq_mul,
-        hp.factorization_self, mul_one] at hq
-    omega
-
-/-- A positive integer with zero valuation at every prime equals `1`. -/
-theorem eq_one_of_zero_fact {r : ℤ} (hr : 0 < r) (hz : ∀ p : ℕ, p.Prime → r.natAbs.factorization p = 0) :
-    r = 1 := by
-  by_contra hne
-  obtain ⟨p, hp, hpd⟩ := Nat.exists_prime_and_dvd (show r.natAbs ≠ 1 by omega)
-  have hpos : 0 < r.natAbs.factorization p := hp.factorization_pos_of_dvd (Int.natAbs_pos.mpr hr.ne').ne' hpd
-  have := hz p hp
-  omega
 
 /-- Extract `v_2(d) = 0` from `d % 2 = 1` and `v_2(d) = 1` from `d % 4 = 2`. -/
 theorem val_two_of_odd {d : ℤ} (hd : d % 2 = 1) : d.natAbs.factorization 2 = 0 := by
@@ -1321,67 +1243,43 @@ theorem close_pythagorean_mod16 {p1 q2 r s u : ℤ} {p : ℕ}
   have hpz : Prime p1 := hp1 ▸ Nat.prime_iff_prime_int.mp hp
   have hp1_pos : 0 < p1 := by rw [hp1]; exact_mod_cast hp.pos
   have hab : ∃ a b : ℤ, a % 2 = 1 ∧ b % 2 = 1 ∧ 2 * m = p1 * a ^ 4 + b ^ 4 := by
+    have split_pair : ∀ x y : ℤ, 0 < x → 0 < y → IsCoprime x y → x * y = p1 * u ^ 4 →
+        x + y = 2 * m → p1 ∣ x → ∃ a b : ℤ, a % 2 = 1 ∧ b % 2 = 1 ∧ 2 * m = p1 * a ^ 4 + b ^ 4 := by
+      intro x y hx hy hxy hxyeq hsum hpx
+      have hpy : ¬ p1 ∣ y := fun h => hpz.not_isUnit (hxy.isUnit_of_dvd' hpx h)
+      have hcop_yp : IsCoprime y p1 := (hpz.coprime_iff_not_dvd.mpr hpy).symm
+      obtain ⟨b, hb, hbeq⟩ := fourth_power_of_coprime_mul hy hx hp1_pos hu.ne'
+        hxy.symm hcop_yp (mul_comm x y ▸ hxyeq)
+      obtain ⟨k, hk⟩ := hpx
+      have hk_pos : 0 < k := by nlinarith
+      have hkb : k * b ^ 4 = u ^ 4 := by nlinarith
+      have hcop_kb : IsCoprime k (b ^ 4) := by
+        rw [hk, hbeq] at hxy; exact hxy.of_mul_left_right
+      obtain ⟨a, _, rfl⟩ := fourth_power_of_coprime_mul hk_pos (pow_pos hb 4) one_pos hu.ne'
+        hcop_kb isCoprime_one_right (by linarith)
+      have hodd_ab : a % 2 = 1 ∧ b % 2 = 1 := by
+        have hu4 : (a ^ 4 * b ^ 4) % 2 = 1 := by
+          rw [hkb]
+          obtain ⟨ku, rfl⟩ : ∃ k, u = 2 * k + 1 := ⟨u / 2, by omega⟩
+          have : (2 * ku + 1) ^ 4 = 2 * (8 * ku ^ 4 + 16 * ku ^ 3 + 12 * ku ^ 2 + 4 * ku) + 1 := by ring
+          omega
+        rcases Int.emod_two_eq_zero_or_one a with ha0 | ha1 <;>
+        rcases Int.emod_two_eq_zero_or_one b with hb0 | hb1
+        · obtain ⟨ka, rfl⟩ := Int.dvd_of_emod_eq_zero ha0
+          have : (2 * ka) ^ 4 * b ^ 4 = 2 * (8 * ka ^ 4 * b ^ 4) := by ring
+          omega
+        · obtain ⟨ka, rfl⟩ := Int.dvd_of_emod_eq_zero ha0
+          have : (2 * ka) ^ 4 * b ^ 4 = 2 * (8 * ka ^ 4 * b ^ 4) := by ring
+          omega
+        · obtain ⟨kb, rfl⟩ := Int.dvd_of_emod_eq_zero hb0
+          have : a ^ 4 * (2 * kb) ^ 4 = 2 * (8 * a ^ 4 * kb ^ 4) := by ring
+          omega
+        · exact ⟨ha1, hb1⟩
+      exact ⟨a, b, hodd_ab.1, hodd_ab.2, by linear_combination -hsum + hk + hbeq⟩
     by_cases hpd : p1 ∣ m - n
-    · have hpn : ¬ p1 ∣ m + n := fun h => hpz.not_isUnit (hcop_diff.isUnit_of_dvd' hpd h)
-      have hcop_bp : IsCoprime (m + n) p1 := (hpz.coprime_iff_not_dvd.mpr hpn).symm
-      obtain ⟨b, hb, hbeq⟩ := fourth_power_of_coprime_mul hmn_pos hm_sub_pos hp1_pos hu.ne'
-        hcop_diff.symm hcop_bp (mul_comm (m - n) (m + n) ▸ hfac)
-      obtain ⟨k, hk⟩ := hpd
-      have hk_pos : 0 < k := by nlinarith
-      have hkb : k * b ^ 4 = u ^ 4 := by nlinarith
-      have hcop_kb : IsCoprime k (b ^ 4) := by
-        rw [hk, hbeq] at hcop_diff; exact hcop_diff.of_mul_left_right
-      obtain ⟨a, ha, rfl⟩ := fourth_power_of_coprime_mul hk_pos (pow_pos hb 4) one_pos hu.ne'
-        hcop_kb isCoprime_one_right (by linarith)
-      have hodd_ab : a % 2 = 1 ∧ b % 2 = 1 := by
-        have hu4 : (a ^ 4 * b ^ 4) % 2 = 1 := by
-          rw [hkb]
-          obtain ⟨ku, rfl⟩ : ∃ k, u = 2 * k + 1 := ⟨u / 2, by omega⟩
-          have : (2 * ku + 1) ^ 4 = 2 * (8 * ku ^ 4 + 16 * ku ^ 3 + 12 * ku ^ 2 + 4 * ku) + 1 := by ring
-          omega
-        rcases Int.emod_two_eq_zero_or_one a with ha0 | ha1 <;>
-        rcases Int.emod_two_eq_zero_or_one b with hb0 | hb1
-        · obtain ⟨ka, rfl⟩ := Int.dvd_of_emod_eq_zero ha0
-          have : (2 * ka) ^ 4 * b ^ 4 = 2 * (8 * ka ^ 4 * b ^ 4) := by ring
-          omega
-        · obtain ⟨ka, rfl⟩ := Int.dvd_of_emod_eq_zero ha0
-          have : (2 * ka) ^ 4 * b ^ 4 = 2 * (8 * ka ^ 4 * b ^ 4) := by ring
-          omega
-        · obtain ⟨kb, rfl⟩ := Int.dvd_of_emod_eq_zero hb0
-          have : a ^ 4 * (2 * kb) ^ 4 = 2 * (8 * a ^ 4 * kb ^ 4) := by ring
-          omega
-        · exact ⟨ha1, hb1⟩
-      exact ⟨a, b, hodd_ab.1, hodd_ab.2, by linear_combination hk + hbeq⟩
-    · have hcop_ap : IsCoprime (m - n) p1 := (hpz.coprime_iff_not_dvd.mpr hpd).symm
-      obtain ⟨b, hb, hbeq⟩ := fourth_power_of_coprime_mul hm_sub_pos hmn_pos hp1_pos hu.ne'
-        hcop_diff hcop_ap hfac
-      have hpmn : p1 ∣ m + n := hcop_ap.symm.dvd_of_dvd_mul_left ⟨u ^ 4, hfac⟩
-      obtain ⟨k, hk⟩ := hpmn
-      have hk_pos : 0 < k := by nlinarith
-      have hkb : k * b ^ 4 = u ^ 4 := by nlinarith
-      have hcop_kb : IsCoprime k (b ^ 4) := by
-        rw [hk, hbeq] at hcop_diff; exact hcop_diff.symm.of_mul_left_right
-      obtain ⟨a, ha, rfl⟩ := fourth_power_of_coprime_mul hk_pos (pow_pos hb 4) one_pos hu.ne'
-        hcop_kb isCoprime_one_right (by linarith)
-      have hodd_ab : a % 2 = 1 ∧ b % 2 = 1 := by
-        have hu4 : (a ^ 4 * b ^ 4) % 2 = 1 := by
-          rw [hkb]
-          obtain ⟨ku, rfl⟩ : ∃ k, u = 2 * k + 1 := ⟨u / 2, by omega⟩
-          have : (2 * ku + 1) ^ 4 = 2 * (8 * ku ^ 4 + 16 * ku ^ 3 + 12 * ku ^ 2 + 4 * ku) + 1 := by ring
-          omega
-        rcases Int.emod_two_eq_zero_or_one a with ha0 | ha1 <;>
-        rcases Int.emod_two_eq_zero_or_one b with hb0 | hb1
-        · obtain ⟨ka, rfl⟩ := Int.dvd_of_emod_eq_zero ha0
-          have : (2 * ka) ^ 4 * b ^ 4 = 2 * (8 * ka ^ 4 * b ^ 4) := by ring
-          omega
-        · obtain ⟨ka, rfl⟩ := Int.dvd_of_emod_eq_zero ha0
-          have : (2 * ka) ^ 4 * b ^ 4 = 2 * (8 * ka ^ 4 * b ^ 4) := by ring
-          omega
-        · obtain ⟨kb, rfl⟩ := Int.dvd_of_emod_eq_zero hb0
-          have : a ^ 4 * (2 * kb) ^ 4 = 2 * (8 * a ^ 4 * kb ^ 4) := by ring
-          omega
-        · exact ⟨ha1, hb1⟩
-      exact ⟨a, b, hodd_ab.1, hodd_ab.2, by linear_combination hk + hbeq⟩
+    · exact split_pair (m - n) (m + n) hm_sub_pos hmn_pos hcop_diff hfac (by ring) hpd
+    · have hpmn : p1 ∣ m + n := ((hpz.coprime_iff_not_dvd.mpr hpd)).dvd_of_dvd_mul_left ⟨u ^ 4, hfac⟩
+      exact split_pair (m + n) (m - n) hmn_pos hm_sub_pos hcop_diff.symm (mul_comm (m - n) (m + n) ▸ hfac) (by ring) hpmn
   obtain ⟨a, b, ha, hb, heq2m⟩ := hab
   have h16m : (2 * m) % 16 = 0 := by
     obtain ⟨kr, rfl⟩ := Int.dvd_of_emod_eq_zero hr_ev
@@ -1451,5 +1349,234 @@ theorem even_of_four_dvd_mul_pow4 {d v : ℤ} (hd : ¬ (4 : ℤ) ∣ d) (h : (4 
     have hdm : (d * (2 * k + 1) ^ 4) % 4 = 0 := by omega
     rw [Int.mul_emod, h4, mul_one, Int.emod_emod] at hdm
     exact hd (Int.dvd_of_emod_eq_zero hdm)
+
+/-- Fourth-power-free check for positive concrete `B` via `decide +kernel`, avoiding `interval_cases`. -/
+theorem not_pow4_dvd_of_check {B lim : ℕ} (hB : 0 < B) (hlim : B < lim ^ 4)
+    (hchk : (List.range lim).all (fun p => p < 2 || B % p ^ 4 != 0) = true) :
+    ∀ p : ℕ, p.Prime → ¬ (p : ℤ) ^ 4 ∣ (B : ℤ) := by
+  intro p hp h4
+  have h4n : p ^ 4 ∣ B := by exact_mod_cast h4
+  have hle : p ^ 4 ≤ B := Nat.le_of_dvd hB h4n
+  have hlt : p < lim := by
+    by_contra hge
+    have : lim ^ 4 ≤ p ^ 4 := Nat.pow_le_pow_left (by omega) 4
+    omega
+  have hall := List.all_eq_true.mp hchk p (List.mem_range.mpr hlt)
+  simp only [Bool.or_eq_true, decide_eq_true_eq, bne_iff_ne, ne_eq] at hall
+  rcases hall with hlt2 | hne
+  · exact absurd hp.two_le (by omega)
+  · exact hne (Nat.mod_eq_zero_of_dvd h4n)
+
+/-- Product of `p ^ e` over a list of `(p, e)` prime-power pairs. -/
+def powListProd : List (ℕ × ℕ) → ℕ
+  | [] => 1
+  | (p, e) :: rest => p ^ e * powListProd rest
+
+private theorem powListProd_pos : ∀ ps : List (ℕ × ℕ), (∀ pe ∈ ps, pe.1.Prime) → 0 < powListProd ps
+  | [], _ => Nat.one_pos
+  | (p, e) :: rest, h =>
+    Nat.mul_pos (Nat.pow_pos (h (p, e) (by simp)).pos)
+      (powListProd_pos rest (fun x hx => h x (by simp [hx])))
+
+private theorem powListProd_fact_out : ∀ (ps : List (ℕ × ℕ)),
+    (∀ pe ∈ ps, pe.1.Prime) → ∀ q : ℕ, q.Prime → (∀ pe ∈ ps, q ≠ pe.1) →
+    (powListProd ps).factorization q = 0 := by
+  intro ps
+  induction ps with
+  | nil => intro _ _ _ _; simp [powListProd]
+  | cons hd rest ih =>
+    rcases hd with ⟨p, e⟩
+    intro hp q hq hqne
+    have hp0 : p.Prime := hp (p, e) (by simp)
+    have hrest_p : ∀ y ∈ rest, y.1.Prime := fun y hy => hp y (by simp [hy])
+    have hrest_pos : powListProd rest ≠ 0 := (powListProd_pos rest hrest_p).ne'
+    rw [powListProd, Nat.factorization_mul (pow_ne_zero e hp0.ne_zero) hrest_pos,
+        Nat.factorization_pow, FunLike.coe_add, Pi.add_apply, FunLike.coe_smul, Pi.smul_apply,
+        smul_eq_mul, Nat.factorization_eq_zero_of_not_dvd (by
+          intro hdvd; exact hqne (p, e) (by simp) ((Nat.prime_dvd_prime_iff_eq hq hp0).mp hdvd)),
+        mul_zero, zero_add]
+    exact ih hrest_p q hq (fun y hy => hqne y (by simp [hy]))
+
+private theorem powListProd_fact_mem : ∀ (ps : List (ℕ × ℕ)),
+    (∀ pe ∈ ps, pe.1.Prime) → (ps.map Prod.fst).Nodup →
+    ∀ pe ∈ ps, (powListProd ps).factorization pe.1 = pe.2 := by
+  intro ps
+  induction ps with
+  | nil => intro _ _ pe h; cases h
+  | cons hd rest ih =>
+    rcases hd with ⟨p, e⟩
+    intro hp hnd x hx
+    simp only [List.map_cons, List.nodup_cons, List.mem_map] at hnd
+    have hp0 : p.Prime := hp (p, e) (by simp)
+    have hrest_p : ∀ y ∈ rest, y.1.Prime := fun y hy => hp y (by simp [hy])
+    have hrest_pos : powListProd rest ≠ 0 := (powListProd_pos rest hrest_p).ne'
+    rw [powListProd, Nat.factorization_mul (pow_ne_zero e hp0.ne_zero) hrest_pos,
+        Nat.factorization_pow, FunLike.coe_add, Pi.add_apply, FunLike.coe_smul, Pi.smul_apply,
+        smul_eq_mul]
+    rcases List.mem_cons.mp hx with rfl | hmem
+    · rw [hp0.factorization_self, mul_one,
+          powListProd_fact_out rest hrest_p p hp0 (fun y hy heq => hnd.1 ⟨y, hy, heq.symm⟩), add_zero]
+    · have hne : x.1 ≠ p := fun heq => hnd.1 ⟨x, hmem, heq⟩
+      have hx_p : x.1.Prime := hrest_p x hmem
+      rw [Nat.factorization_eq_zero_of_not_dvd (by
+            intro hdvd; exact hne ((Nat.prime_dvd_prime_iff_eq hx_p hp0).mp hdvd)),
+          mul_zero, zero_add]
+      exact ih hrest_p hnd.2 x hmem
+
+/-- Parameterized Boyer-Moore resolver: prove `d = (target : ℤ)` from prime valuations at `ps`
+    and zero outside `ps` in a single application (replacing 25 lines per variable per leaf). -/
+theorem eq_of_powListProd {d : ℤ} {target : ℕ} (hd : 0 < d)
+    (ps : List (ℕ × ℕ))
+    (hprimes : ∀ p ∈ ps.map Prod.fst, p.Prime)
+    (hnodup : (ps.map Prod.fst).Nodup)
+    (hvals : ∀ pe ∈ ps, d.natAbs.factorization pe.1 = pe.2)
+    (hout : ∀ q : ℕ, q.Prime → (∀ p ∈ ps.map Prod.fst, q ≠ p) → d.natAbs.factorization q = 0)
+    (hprod : powListProd ps = target) :
+    d = (target : ℤ) := by
+  have hp_pe : ∀ pe ∈ ps, pe.1.Prime := fun pe hpe => hprimes pe.1 (List.mem_map.mpr ⟨pe, hpe, rfl⟩)
+  have hnat : d.natAbs = target := by
+    rw [← hprod]
+    apply Nat.eq_of_factorization_eq (Int.natAbs_pos.mpr hd.ne').ne' (powListProd_pos ps hp_pe).ne'
+    intro q
+    by_cases hq : q.Prime
+    · by_cases hmem : ∃ pe ∈ ps, q = pe.1
+      · obtain ⟨pe, hpe, rfl⟩ := hmem
+        rw [hvals pe hpe, powListProd_fact_mem ps hp_pe hnodup pe hpe]
+      · push Not at hmem
+        have hout_q : ∀ p ∈ ps.map Prod.fst, q ≠ p := by
+          intro p hp; obtain ⟨pe, hpe, rfl⟩ := List.mem_map.mp hp; exact hmem pe hpe
+        rw [hout q hq hout_q, powListProd_fact_out ps hp_pe q hq hmem]
+    · rw [Nat.factorization_eq_zero_of_not_prime _ hq, Nat.factorization_eq_zero_of_not_prime _ hq]
+  omega
+
+/-- Symmetry quotient for the two `both_odd` covering branches via `(d1, u) ↔ (d2, v)`. -/
+theorem close_both_odd_symm {A B d1 d2 d3 u v w z : ℤ} {ps : List ℕ}
+    (hd1 : 0 < d1) (hd2 : 0 < d2) (hu : 0 < u) (hv : 0 < v)
+    (hcov : d1 ^ 2 * u ^ 8 + d2 ^ 2 * v ^ 8 = 2 * d3 * w ^ 4)
+    (hprod : A * d1 * d2 * d3 * (u * v * w) ^ 4 = B * z ^ 4)
+    (hf1 : ∀ p : ℕ, p.Prime → ¬ (p : ℤ) ^ 4 ∣ d1)
+    (hf2 : ∀ p : ℕ, p.Prime → ¬ (p : ℤ) ^ 4 ∣ d2)
+    (hodd_cop : ∀ p : ℕ, p.Prime → p ≠ 2 →
+      ¬ ((p : ℤ) ∣ d1 * u ^ 4 ∧ (p : ℤ) ∣ d2 * v ^ 4) ∧
+      ¬ ((p : ℤ) ∣ d1 * u ^ 4 ∧ (p : ℤ) ∣ d3 * w ^ 4) ∧
+      ¬ ((p : ℤ) ∣ d2 * v ^ 4 ∧ (p : ℤ) ∣ d3 * w ^ 4))
+    (hno : ∀ q : ℕ, q.Prime → (∀ p ∈ ps, q ≠ p) →
+      d1.natAbs.factorization q = 0 ∧ d2.natAbs.factorization q = 0 ∧ d3.natAbs.factorization q = 0)
+    (hbo : (d1 % 4 = 2 ∧ u % 2 = 1 ∧ (4 : ℤ) ∣ d2 * v ^ 4) ∨
+           (d2 % 4 = 2 ∧ v % 2 = 1 ∧ (4 : ℤ) ∣ d1 * u ^ 4))
+    (hclose : ∀ d1' d2' u' v' : ℤ, 0 < d1' → 0 < d2' → 0 < u' → 0 < v' →
+      d1' ^ 2 * u' ^ 8 + d2' ^ 2 * v' ^ 8 = 2 * d3 * w ^ 4 →
+      A * d1' * d2' * d3 * (u' * v' * w) ^ 4 = B * z ^ 4 →
+      (∀ p : ℕ, p.Prime → ¬ (p : ℤ) ^ 4 ∣ d1') →
+      (∀ p : ℕ, p.Prime → ¬ (p : ℤ) ^ 4 ∣ d2') →
+      (∀ p : ℕ, p.Prime → p ≠ 2 →
+        ¬ ((p : ℤ) ∣ d1' * u' ^ 4 ∧ (p : ℤ) ∣ d2' * v' ^ 4) ∧
+        ¬ ((p : ℤ) ∣ d1' * u' ^ 4 ∧ (p : ℤ) ∣ d3 * w ^ 4) ∧
+        ¬ ((p : ℤ) ∣ d2' * v' ^ 4 ∧ (p : ℤ) ∣ d3 * w ^ 4)) →
+      (∀ q : ℕ, q.Prime → (∀ p ∈ ps, q ≠ p) →
+        d1'.natAbs.factorization q = 0 ∧ d2'.natAbs.factorization q = 0 ∧ d3.natAbs.factorization q = 0) →
+      d1' % 4 = 2 → u' % 2 = 1 → (4 : ℤ) ∣ d2' * v' ^ 4 → False) : False := by
+  rcases hbo with ⟨h1, h2, h3⟩ | ⟨h1, h2, h3⟩
+  · exact hclose d1 d2 u v hd1 hd2 hu hv hcov hprod hf1 hf2 hodd_cop hno h1 h2 h3
+  · refine hclose d2 d1 v u hd2 hd1 hv hu (by linear_combination hcov)
+      (by linear_combination hprod) hf2 hf1 ?_ ?_ h1 h2 h3
+    · intro p hp hne
+      have hc := hodd_cop p hp hne
+      exact ⟨fun ⟨a, b⟩ => hc.1 ⟨b, a⟩, hc.2.2, hc.2.1⟩
+    · intro q hq hne
+      have hn := hno q hq hne
+      exact ⟨hn.2.1, hn.1, hn.2.2⟩
+
+/-- Parameterized primitivity lift for `close_local_mod` from `hodd_cop`. -/
+theorem prim_mod_of_odd_cop {d1 d2 d3 u_full v_full u_v v_v w : ℤ} {c1 c2 c3 g m p : ℕ}
+    (hp : p.Prime) (hp2 : p ≠ 2) (hpm : p ∣ m)
+    (hcop : ¬ ((p : ℤ) ∣ d1 * u_full ^ 4 ∧ (p : ℤ) ∣ d2 * v_full ^ 4) ∧
+            ¬ ((p : ℤ) ∣ d1 * u_full ^ 4 ∧ (p : ℤ) ∣ d3 * w ^ 4) ∧
+            ¬ ((p : ℤ) ∣ d2 * v_full ^ 4 ∧ (p : ℤ) ∣ d3 * w ^ 4))
+    (he1 : (d1 * u_full ^ 4) ^ 2 = ((c1 : ℤ) * u_v ^ 8) * (g : ℤ))
+    (he2 : (d2 * v_full ^ 4) ^ 2 = ((c2 : ℤ) * v_v ^ 8) * (g : ℤ))
+    (he3 : 2 * (d3 * w ^ 4) = ((c3 : ℤ) * w ^ 4) * (g : ℤ)) :
+    p ∣ m ∧
+    ¬ ((p : ℤ) ∣ (c1 : ℤ) * u_v ^ 8 ∧ (p : ℤ) ∣ (c2 : ℤ) * v_v ^ 8) ∧
+    ¬ ((p : ℤ) ∣ (c1 : ℤ) * u_v ^ 8 ∧ (p : ℤ) ∣ (c3 : ℤ) * w ^ 4) ∧
+    ¬ ((p : ℤ) ∣ (c2 : ℤ) * v_v ^ 8 ∧ (p : ℤ) ∣ (c3 : ℤ) * w ^ 4) := by
+  have hpz : Prime (p : ℤ) := Nat.prime_iff_prime_int.mp hp
+  have h2p : ¬ (p : ℤ) ∣ 2 := by
+    intro h; have h2 : p ∣ 2 := by exact_mod_cast h
+    have hle := Nat.le_of_dvd (by decide) h2; have hge := hp.two_le; omega
+  have to1 : (p : ℤ) ∣ (c1 : ℤ) * u_v ^ 8 → (p : ℤ) ∣ d1 * u_full ^ 4 := fun h =>
+    hpz.dvd_of_dvd_pow (dvd_trans h ⟨(g : ℤ), he1⟩)
+  have to2 : (p : ℤ) ∣ (c2 : ℤ) * v_v ^ 8 → (p : ℤ) ∣ d2 * v_full ^ 4 := fun h =>
+    hpz.dvd_of_dvd_pow (dvd_trans h ⟨(g : ℤ), he2⟩)
+  have to3 : (p : ℤ) ∣ (c3 : ℤ) * w ^ 4 → (p : ℤ) ∣ d3 * w ^ 4 := fun h =>
+    (hpz.dvd_or_dvd (dvd_trans h ⟨(g : ℤ), he3⟩)).resolve_left h2p
+  exact ⟨hpm, fun ⟨a, b⟩ => hcop.1 ⟨to1 a, to2 b⟩,
+    fun ⟨a, b⟩ => hcop.2.1 ⟨to1 a, to3 b⟩, fun ⟨a, b⟩ => hcop.2.2 ⟨to2 a, to3 b⟩⟩
+
+/-- Parameterized coprimality lift for `close_sophie_germain` from `hodd_cop`. -/
+theorem coprime_sg_of_odd_cop {da db a_v b_v sa sb : ℤ}
+    (ha_odd : a_v % 2 = 1)
+    (hodd_cop : ∀ q : ℕ, q.Prime → q ≠ 2 → ¬ ((q : ℤ) ∣ da * (sa * a_v) ^ 4 ∧ (q : ℤ) ∣ db * (sb * b_v) ^ 4)) :
+    IsCoprime a_v (2 * b_v) := by
+  rw [Int.isCoprime_iff_nat_coprime]
+  by_contra hnc
+  obtain ⟨q, hq, hqa, hqb⟩ := Nat.Prime.not_coprime_iff_dvd.mp hnc
+  have q1 : (q : ℤ) ∣ a_v := Int.natCast_dvd.mpr hqa
+  have q2 : (q : ℤ) ∣ 2 * b_v := Int.natCast_dvd.mpr hqb
+  have hq2 : q ≠ 2 := by rintro rfl; obtain ⟨t, ht⟩ := q1; omega
+  have hqz : Prime (q : ℤ) := Nat.prime_iff_prime_int.mp hq
+  have hq_not2 : ¬ (q : ℤ) ∣ 2 := by
+    intro h; have h2 : q ∣ 2 := by exact_mod_cast h
+    have hle := Nat.le_of_dvd (by decide) h2; have hge := hq.two_le; omega
+  have q_b : (q : ℤ) ∣ b_v := (hqz.dvd_or_dvd q2).resolve_left hq_not2
+  exact hodd_cop q hq hq2
+    ⟨dvd_mul_of_dvd_right (dvd_pow (dvd_mul_of_dvd_right q1 sa) (by decide : 4 ≠ 0)) da,
+     dvd_mul_of_dvd_right (dvd_pow (dvd_mul_of_dvd_right q_b sb) (by decide : 4 ≠ 0)) db⟩
+
+/-- Parameterized coprimality lift for `pythagorean_split` from `hodd_cop`. -/
+theorem coprime_py_of_odd_cop {p1 q2 da db a_v b_v a_full b_full : ℤ} {g : ℕ}
+    (hp1_odd : p1 % 2 = 1) (ha_odd : a_v % 2 = 1)
+    (he_a : (da * a_full ^ 4) ^ 2 = (p1 * a_v ^ 4) ^ 2 * (g : ℤ))
+    (he_b : (db * b_full ^ 4) ^ 2 = (2 * q2 * b_v ^ 4) ^ 2 * (g : ℤ))
+    (hodd_cop : ∀ q : ℕ, q.Prime → q ≠ 2 → ¬ ((q : ℤ) ∣ da * a_full ^ 4 ∧ (q : ℤ) ∣ db * b_full ^ 4)) :
+    IsCoprime (p1 * a_v ^ 4) (2 * q2 * b_v ^ 4) := by
+  rw [Int.isCoprime_iff_nat_coprime]
+  by_contra hnc
+  obtain ⟨q, hq, hq1, hq2⟩ := Nat.Prime.not_coprime_iff_dvd.mp hnc
+  have d_a : (q : ℤ) ∣ p1 * a_v ^ 4 := Int.natCast_dvd.mpr hq1
+  have d_b : (q : ℤ) ∣ 2 * q2 * b_v ^ 4 := Int.natCast_dvd.mpr hq2
+  have hq2_ne : q ≠ 2 := by
+    rintro rfl
+    have ha4 : a_v ^ 4 % 2 = 1 := by
+      obtain ⟨k, hk⟩ : ∃ k, a_v = 2 * k + 1 := ⟨a_v / 2, by omega⟩
+      rw [hk]
+      have : (2 * k + 1) ^ 4 = 2 * (8 * k ^ 4 + 16 * k ^ 3 + 12 * k ^ 2 + 4 * k) + 1 := by ring
+      omega
+    have hp1a : (p1 * a_v ^ 4) % 2 = 1 := by rw [Int.mul_emod, hp1_odd, ha4]; decide
+    obtain ⟨t, ht⟩ := d_a; omega
+  have hqz : Prime (q : ℤ) := Nat.prime_iff_prime_int.mp hq
+  exact hodd_cop q hq hq2_ne
+    ⟨hqz.dvd_of_dvd_pow (dvd_trans (dvd_pow d_a (by decide : 2 ≠ 0)) ⟨(g : ℤ), he_a⟩),
+     hqz.dvd_of_dvd_pow (dvd_trans (dvd_pow d_b (by decide : 2 ≠ 0)) ⟨(g : ℤ), he_b⟩)⟩
+
+/-- Parameterized coprimality lift `IsCoprime r (q2 * s)` for `close_pythagorean_mod16`. -/
+theorem coprime_rq2_of_py {p1 q2 a_v b_v r s : ℤ}
+    (hcop_py : IsCoprime (p1 * a_v ^ 4) (2 * q2 * b_v ^ 4))
+    (hcop_rs : IsCoprime r s)
+    (hdiff : p1 * a_v ^ 4 = (r ^ 4) ^ 2 - (q2 * s ^ 4) ^ 2) :
+    IsCoprime r (q2 * s) := by
+  have hcop_rq : IsCoprime r q2 := by
+    rw [Int.isCoprime_iff_nat_coprime]; by_contra hnc
+    obtain ⟨t, ht, htr, htq⟩ := Nat.Prime.not_coprime_iff_dvd.mp hnc
+    have htz : Prime (t : ℤ) := Nat.prime_iff_prime_int.mp ht
+    have dt_r : (t : ℤ) ∣ r := Int.natCast_dvd.mpr htr
+    have dt_q : (t : ℤ) ∣ q2 := Int.natCast_dvd.mpr htq
+    have dt_lhs : (t : ℤ) ∣ p1 * a_v ^ 4 := by
+      rw [hdiff]
+      exact dvd_sub (dvd_pow (dvd_pow dt_r (by decide : 4 ≠ 0)) (by decide : 2 ≠ 0))
+        (dvd_pow (dvd_mul_of_dvd_left dt_q _) (by decide : 2 ≠ 0))
+    have dt_rhs : (t : ℤ) ∣ 2 * q2 * b_v ^ 4 := dvd_mul_of_dvd_left (dvd_mul_of_dvd_right dt_q 2) _
+    exact htz.not_isUnit (hcop_py.isUnit_of_dvd' dt_lhs dt_rhs)
+  exact hcop_rq.mul_right hcop_rs
 
 end Adynatos.Descent2

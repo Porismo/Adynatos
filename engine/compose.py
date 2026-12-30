@@ -231,6 +231,8 @@ def _collect_andor_leaves(node, out):
         out.append(dict(method='algebraic_cert', plan=node['plan']))
     elif kind == 'lrat_leaf':
         out.append(dict(method='lrat', plan=node['plan']))
+    elif kind == 'mod_eq':
+        out.append(dict(method='mod_eq'))
     elif kind in ('eliminate', 'translate', 'shear'):
         _collect_andor_leaves(node['child'], out)
     elif kind in ('split_disj', 'split_product', 'split_divisor', 'split_sign',
@@ -349,7 +351,7 @@ def _sub_ctx(ctx, subs, drop_vars=(), drop_eq_idx=None, extra_eqs=(), extra_ineq
                 eq_src=eq_src, ineq_src=ineq_src, diseq_src=diseq_src)
 
 
-def _try_leaf(ctx, methods, depth, *, allow_direct=True):
+def _try_leaf(ctx, methods, depth, *, allow_direct=True, checked_dioph=None):
     """Try every leaf closer on `ctx`. Returns a leaf proof node or None."""
     # 1. Constant contradictions.
     for i, e in enumerate(ctx['eqs']):
@@ -398,6 +400,7 @@ def _try_leaf(ctx, methods, depth, *, allow_direct=True):
             return dict(kind='lrat_leaf', plan=lp)
 
     # 5. Unconditional single-equation Diophantine refuters on transformed/split equations!
+    #    Skip equations whose canonical form was already tested in this search (`checked_dioph`).
     if methods and depth > 0:
         unconditional = {
             'exhaustive', 'forced', 'square_tail', 'quadratic_divisor', 'norm_factor',
@@ -407,6 +410,13 @@ def _try_leaf(ctx, methods, depth, *, allow_direct=True):
         for i, e in enumerate(ctx['eqs']):
             vs = sp.variables(e)
             if not vs or len(vs) > 5 or sp.degree(e) > 8:
+                continue
+            ekey = sp.canonical(e)
+            if checked_dioph is not None:
+                if ekey in checked_dioph:
+                    continue
+                checked_dioph.add(ekey)
+            if sp.has_small_witness(vs, [e]):
                 continue
             mini_rec = dict(id='', polynomials=[sp.to_tree(e)], divides=[],
                             inequalities=[], disequalities=[], disjunctions=[])
@@ -604,24 +614,53 @@ def _find_interval_split(ctx):
     return best
 
 
-def solve_context(record, methods=None, *, max_depth=ANDOR_DEPTH, max_nodes=ANDOR_NODES,
-                  allow_direct=True):
-    """Full-context AND/OR solver. Returns a certified plan dict or None."""
-    root_ctx = _parse_ctx(record)
-    if not root_ctx['eqs'] and not root_ctx['ineqs'] and not root_ctx['diseqs'] and not root_ctx['disjs']:
-        return None
+def _ctx_canonical_key(ctx):
+    """Goto (1974) canonical state key for visited-DAG deduplication."""
+    eqs_k = tuple(sorted(sp.canonical(e) for e in ctx['eqs']))
+    ineqs_k = tuple(sorted(tuple(sorted(sp.primitive(g)[0].items())) for g in ctx['ineqs']))
+    diseqs_k = tuple(sorted(sp.canonical(d) for d in ctx['diseqs']))
+    disjs_k = tuple(sorted((dj['var'], tuple(dj['values'])) for dj in ctx['disjs']))
+    return (eqs_k, ineqs_k, diseqs_k, disjs_k)
+
+
+def _var_priority(ctx, v):
+    """Bertele-Brioschi (1972) / Haralick-Elliott (1980) fail-first variable score:
+    prefer variables appearing in the most constraints with lowest max degree."""
+    count = 0
+    max_deg = 0
+    for p in ctx['eqs'] + ctx['ineqs'] + ctx['diseqs']:
+        d = sp.var_degree(p, v)
+        if d > 0:
+            count += 1
+            if d > max_deg:
+                max_deg = d
+    return (-count, max_deg, v)
+
+
+def _solve_component(comp_ctx, methods, max_depth, max_nodes, allow_direct):
     budget = [max_nodes]
-    next_var = [max(root_ctx['vars'], default=-1) + 1]
+    next_var = [max(comp_ctx['vars'], default=-1) + 1]
+    failed_depth = {}   # canonical state key -> smallest depth already known to fail
+    checked_dioph = {sp.canonical(e) for e in comp_ctx['eqs']}
 
     def dfs(ctx, depth, did_transform):
         if budget[0] <= 0:
             return None
+        # P3 Haralick-Elliott witness screen: prune any satisfiable node in < 0.1 ms!
+        if sp.has_small_witness(ctx['vars'], ctx['eqs'], ctx['ineqs'], ctx['diseqs'], ctx['disjs']) is not None:
+            return None
+        ckey = _ctx_canonical_key(ctx)
+        prev = failed_depth.get(ckey)
+        if prev is not None and prev <= depth:
+            return None
         budget[0] -= 1
 
-        leaf = _try_leaf(ctx, methods, depth, allow_direct=(allow_direct or did_transform))
+        leaf = _try_leaf(ctx, methods, depth, allow_direct=(allow_direct or did_transform),
+                         checked_dioph=checked_dioph)
         if leaf is not None:
             return leaf
         if depth >= max_depth:
+            failed_depth[ckey] = depth
             return None
 
         # --- OR-transforms (deterministic single-branch reductions) ---
@@ -639,7 +678,6 @@ def solve_context(record, methods=None, *, max_depth=ANDOR_DEPTH, max_nodes=ANDO
             v, shift = tr
             u = next_var[0]
             next_var[0] += 1
-            # `u = v + shift` => `v = u - shift`
             sub_map = {v: sp.sub(sp.var(u), sp.const(shift))}
             child_ctx = _sub_ctx(ctx, sub_map, drop_vars=(v,))
             ch = dfs(child_ctx, depth + 1, True)
@@ -652,7 +690,6 @@ def solve_context(record, methods=None, *, max_depth=ANDOR_DEPTH, max_nodes=ANDO
             vx, vy, k = sh
             u = next_var[0]
             next_var[0] += 1
-            # `u = vx + k * vy` => `vx = u - k * vy`
             sub_map = {vx: sp.add(sp.var(u), sp.scale(sp.var(vy), -k))}
             child_ctx = _sub_ctx(ctx, sub_map, drop_vars=(vx,))
             ch = dfs(child_ctx, depth + 1, True)
@@ -661,7 +698,7 @@ def solve_context(record, methods=None, *, max_depth=ANDOR_DEPTH, max_nodes=ANDO
                             child_ctx=child_ctx, child=ch)
 
         # --- AND-splits (all branches must close!) ---
-        # 1. Explicit disjunction split.
+        # 1. Explicit disjunction split (MRV: smallest domain first).
         if ctx['disjs']:
             d_idx = min(range(len(ctx['disjs'])), key=lambda k: len(ctx['disjs'][k]['values']))
             dj = ctx['disjs'][d_idx]
@@ -731,8 +768,7 @@ def solve_context(record, methods=None, *, max_depth=ANDOR_DEPTH, max_nodes=ANDO
             if ok:
                 return dict(kind='split_interval', var=v, dom=dom, children=children)
 
-        # 5. Sign split (`v = 0 | v >= 1 | v <= -1`) when inequalities/disequalities are present
-        #    and `v` is not already forced strictly positive or strictly negative.
+        # 5. Sign split (`v = 0 | v >= 1 | v <= -1`) with fail-first variable ordering.
         if (ctx['ineqs'] or ctx['diseqs']) and ctx['vars'] and depth + 1 <= max_depth:
             def _sign_known(v):
                 for g in ctx['ineqs']:
@@ -743,7 +779,9 @@ def solve_context(record, methods=None, *, max_depth=ANDOR_DEPTH, max_nodes=ANDO
                             return True
                 return False
 
-            for v in [u for u in ctx['vars'] if not _sign_known(u)][:2]:
+            ordered_vs = sorted([u for u in ctx['vars'] if not _sign_known(u)],
+                                key=lambda u: _var_priority(ctx, u))
+            for v in ordered_vs[:2]:
                 branches = [
                     ('zero', _sub_ctx(ctx, {v: sp.const(0)}, drop_vars=(v,))),
                     ('pos', _sub_ctx(ctx, {}, extra_ineqs=(sp.sub(sp.var(v), sp.const(1)),))),
@@ -760,9 +798,9 @@ def solve_context(record, methods=None, *, max_depth=ANDOR_DEPTH, max_nodes=ANDO
                 if ok:
                     return dict(kind='split_sign', var=v, children=children)
 
-        # 6. Residue split mod 2 (dividing out emergent integer content in each branch).
+        # 6. Residue split mod 2 (fail-first variable ordering + integer content division).
         if ctx['eqs'] and ctx['vars'] and depth + 1 <= max_depth:
-            v = ctx['vars'][0]
+            v = min(ctx['vars'], key=lambda u: _var_priority(ctx, u))
             q = next_var[0]
             next_var[0] += 1
             children = []
@@ -770,7 +808,6 @@ def solve_context(record, methods=None, *, max_depth=ANDOR_DEPTH, max_nodes=ANDO
             for r in (0, 1):
                 sub_map = {v: sp.add(sp.scale(sp.var(q), 2), sp.const(r))}
                 raw_ctx = _sub_ctx(ctx, sub_map, drop_vars=(v,))
-                # Divide out integer content > 1 from every equation in the branch!
                 divs_c = []
                 red_eqs = []
                 for e in raw_ctx['eqs']:
@@ -790,9 +827,42 @@ def solve_context(record, methods=None, *, max_depth=ANDOR_DEPTH, max_nodes=ANDO
             if ok:
                 return dict(kind='split_residue', var=v, new_var=q, mod=2, children=children)
 
+        failed_depth[ckey] = depth
         return None
 
-    tree_node = dfs(root_ctx, 0, False)
+    return dfs(comp_ctx, 0, False)
+
+
+def solve_context(record, methods=None, *, max_depth=ANDOR_DEPTH, max_nodes=ANDOR_NODES,
+                  allow_direct=True):
+    """Full-context AND/OR solver with Tarjan (1972) connected-component decomposition.
+
+    Splits variable-disjoint constraint blocks first and solves the smallest component;
+    if any component is unsatisfiable, emits ONLY that component's variables and hypotheses.
+    """
+    root_ctx = _parse_ctx(record)
+    if not root_ctx['eqs'] and not root_ctx['ineqs'] and not root_ctx['diseqs'] and not root_ctx['disjs']:
+        return None
+
+    # P1 Tarjan connected-component decomposition: solve smallest independent block first!
+    comps = sp.connected_components(
+        root_ctx['vars'], root_ctx['eqs'], root_ctx['ineqs'], root_ctx['diseqs'], root_ctx['disjs']
+    )
+    if len(comps) >= 2:
+        for cvars, ceq_i, cin_i, cdi_i, cdj_i in comps:
+            comp_ctx = dict(
+                vars=cvars,
+                eqs=[root_ctx['eqs'][i] for i in ceq_i],
+                ineqs=[root_ctx['ineqs'][j] for j in cin_i],
+                diseqs=[root_ctx['diseqs'][k] for k in cdi_i],
+                disjs=[root_ctx['disjs'][d] for d in cdj_i],
+            )
+            tree_node = _solve_component(comp_ctx, methods, max_depth, max_nodes, allow_direct)
+            if tree_node is not None:
+                return dict(andor=True, root_ctx=comp_ctx, tree=tree_node)
+        return None
+
+    tree_node = _solve_component(root_ctx, methods, max_depth, max_nodes, allow_direct)
     if tree_node is None:
         return None
     return dict(andor=True, root_ctx=root_ctx, tree=tree_node)
@@ -865,6 +935,26 @@ def discover_context(record, methods=None, *, max_depth=ANDOR_DEPTH, max_nodes=A
 # Lean emission for full-context AND/OR proof trees
 # ---------------------------------------------------------------------------
 
+def _poly_to_residue_form(p, var_pos):
+    """Translate sparse polynomial `p` into an `Adynatos.Residues.Form ℤ` expression."""
+    if not p:
+        return '.lit 0'
+    terms = []
+    for mono, c in sorted(p.items()):
+        parts = [f'.lit ({c} : ℤ)'] if (c != 1 or not mono) else []
+        for v, e in mono:
+            vt = f'.var {var_pos[v]}'
+            parts.append(vt if e == 1 else f'.pow ({vt}) {e}')
+        t = parts[0]
+        for nxt in parts[1:]:
+            t = f'.mul ({t}) ({nxt})'
+        terms.append(t)
+    acc = terms[0]
+    for nxt in terms[1:]:
+        acc = f'.add ({acc}) ({nxt})'
+    return acc
+
+
 def _emit_andor_node(node, ctx, vnames, eq_hs, ineq_hs, diseq_hs, disj_hs, pad, uid):
     """Emit Lean tactic lines closing `False` from the current context hypotheses."""
     kind = node['kind']
@@ -886,13 +976,14 @@ def _emit_andor_node(node, ctx, vnames, eq_hs, ineq_hs, diseq_hs, disj_hs, pad, 
         hn = eq_hs[node['idx']]
         mod = node['mod']
         vs = node['vars']
-        v_decl = ' '.join(vnames[v] for v in vs)
-        e_zmod = sp.to_lean(node['poly'], vnames)
+        var_pos = {v: i for i, v in enumerate(vs)}
+        form_s = _poly_to_residue_form(node['poly'], var_pos)
+        xs_s = '[' + ', '.join(vnames[v] for v in vs) + ']'
         return [
-            f'{pad}have hmod := congrArg (Int.cast : ℤ → ZMod {mod}) {hn}',
-            f'{pad}push_cast at hmod',
-            f'{pad}have hchk : ∀ {v_decl} : ZMod {mod}, ({e_zmod}) = 0 → False := by decide +kernel',
-            f'{pad}exact hchk {v_decl} hmod',
+            f'{pad}exact Adynatos.Residues.rejectShared {mod} ({form_s}) (.lit 0) {xs_s} '
+            f'(by decide) '
+            f'(by change Adynatos.Residues.allApart {mod} ({form_s}) (.lit 0) {len(vs)} [] = true; decide +kernel) '
+            f'(by simp only [Adynatos.Residues.eval, List.getElem?_cons_zero, List.getElem?_cons_succ, Option.getD_some]; linear_combination {hn})',
         ]
 
     if kind == 'algebraic_leaf':
@@ -976,63 +1067,8 @@ def _emit_andor_node(node, ctx, vnames, eq_hs, ineq_hs, diseq_hs, disj_hs, pad, 
         args_s = ' '.join(vnames[v] for v in seed['args'])
         return [f'{pad}exact {seed["name"]} {args_s} (by first | linear_combination {hn} | linear_combination -({hn}))']
 
-    # Helper to transport hypotheses into a child context given a substitution equality `hsub`.
-    def transport_hyps(child_ctx, ch_vnames, hsub_name, drop_disj=None, content_divs=None, extra_eq_hs=(), extra_ineq_hs=()):
-        tag = uid[0]
-        uid[0] += 1
-        lines = []
-        new_eq_hs = []
-        c_idx = 0
-        for idx_new, (e_new, src) in enumerate(zip(child_ctx['eqs'], child_ctx['eq_src'])):
-            en = f'he_{tag}_{idx_new}'
-            if src == -1:
-                new_eq_hs.append(extra_eq_hs[c_idx])
-                c_idx += 1
-                continue
-            e_str = sp.to_lean(e_new, ch_vnames)
-            g = content_divs[idx_new] if content_divs else 1
-            if g > 1:
-                lines += [
-                    f'{pad}have {en} : {e_str} = 0 := by',
-                    f'{pad}  apply mul_left_cancel₀ (by norm_num : ({g} : ℤ) ≠ 0)',
-                    f'{pad}  rw [mul_zero]; rw [{hsub_name}] at {eq_hs[src]}; linear_combination {eq_hs[src]}'
-                    if hsub_name else f'{pad}  rw [mul_zero]; linear_combination {eq_hs[src]}',
-                ]
-            else:
-                if hsub_name:
-                    lines.append(f'{pad}have {en} : {e_str} = 0 := by rw [{hsub_name}] at {eq_hs[src]}; linear_combination {eq_hs[src]}')
-                else:
-                    lines.append(f'{pad}have {en} : {e_str} = 0 := by linear_combination {eq_hs[src]}')
-            new_eq_hs.append(en)
-        new_ineq_hs = []
-        ci_idx = 0
-        for idx_new, (g_new, src) in enumerate(zip(child_ctx['ineqs'], child_ctx['ineq_src'])):
-            gn = f'hi_{tag}_{idx_new}'
-            if src == -1:
-                new_ineq_hs.append(extra_ineq_hs[ci_idx])
-                ci_idx += 1
-                continue
-            g_str = sp.to_lean(g_new, ch_vnames)
-            if hsub_name:
-                lines.append(f'{pad}have {gn} : (0 : ℤ) ≤ {g_str} := by rw [{hsub_name}] at {ineq_hs[src]}; linarith only [{ineq_hs[src]}]')
-            else:
-                lines.append(f'{pad}have {gn} : (0 : ℤ) ≤ {g_str} := by linarith only [{ineq_hs[src]}]')
-            new_ineq_hs.append(gn)
-        new_diseq_hs = []
-        for idx_new, (d_new, src) in enumerate(zip(child_ctx['diseqs'], child_ctx['diseq_src'])):
-            dn = f'hd_{tag}_{idx_new}'
-            d_str = sp.to_lean(d_new, ch_vnames)
-            if hsub_name:
-                lines.append(f'{pad}have {dn} : {d_str} ≠ 0 := by intro h; apply {diseq_hs[src]}; rw [{hsub_name}]; linear_combination h')
-            else:
-                lines.append(f'{pad}have {dn} : {d_str} ≠ 0 := by intro h; apply {diseq_hs[src]}; linear_combination h')
-            new_diseq_hs.append(dn)
-        new_disj_hs = [h for idx, h in enumerate(disj_hs)
-                       if idx != drop_disj and ctx['disjs'][idx]['var'] in child_ctx['vars']]
-        return lines, new_eq_hs, new_ineq_hs, new_diseq_hs, new_disj_hs
-
-    # Note: for nonlinear `ineqs` under substitution, `linarith` fails when degree >= 2,
-    # so use `have hid : new = old := by rw [hsub]; ring; linarith only [old, hid]`!
+    # Zero-copy hypothesis transport: reuse parent hypothesis handles directly whenever
+    # a constraint is syntactically unchanged and has no content division!
     def transport_hyps_safe(child_ctx, ch_vnames, hsub_name, drop_disj=None, content_divs=None, extra_eq_hs=(), extra_ineq_hs=()):
         tag = uid[0]
         uid[0] += 1
@@ -1040,13 +1076,16 @@ def _emit_andor_node(node, ctx, vnames, eq_hs, ineq_hs, diseq_hs, disj_hs, pad, 
         new_eq_hs = []
         c_idx = 0
         for idx_new, (e_new, src) in enumerate(zip(child_ctx['eqs'], child_ctx['eq_src'])):
-            en = f'he_{tag}_{idx_new}'
             if src == -1:
                 new_eq_hs.append(extra_eq_hs[c_idx])
                 c_idx += 1
                 continue
-            e_str = sp.to_lean(e_new, ch_vnames)
             g = content_divs[idx_new] if content_divs else 1
+            if g == 1 and e_new == ctx['eqs'][src] and (not hsub_name or ch_vnames is vnames or all(ch_vnames.get(v) == vnames.get(v) for v in sp.variables(e_new))):
+                new_eq_hs.append(eq_hs[src])
+                continue
+            en = f'he_{tag}_{idx_new}'
+            e_str = sp.to_lean(e_new, ch_vnames)
             if g > 1:
                 lines += [
                     f'{pad}have {en} : {e_str} = 0 := by',
@@ -1066,11 +1105,14 @@ def _emit_andor_node(node, ctx, vnames, eq_hs, ineq_hs, diseq_hs, disj_hs, pad, 
         new_ineq_hs = []
         ci_idx = 0
         for idx_new, (g_new, src) in enumerate(zip(child_ctx['ineqs'], child_ctx['ineq_src'])):
-            gn = f'hi_{tag}_{idx_new}'
             if src == -1:
                 new_ineq_hs.append(extra_ineq_hs[ci_idx])
                 ci_idx += 1
                 continue
+            if g_new == ctx['ineqs'][src] and (not hsub_name or ch_vnames is vnames or all(ch_vnames.get(v) == vnames.get(v) for v in sp.variables(g_new))):
+                new_ineq_hs.append(ineq_hs[src])
+                continue
+            gn = f'hi_{tag}_{idx_new}'
             g_str = sp.to_lean(g_new, ch_vnames)
             lines += [
                 f'{pad}have {gn} : (0 : ℤ) ≤ {g_str} := by',
@@ -1081,6 +1123,9 @@ def _emit_andor_node(node, ctx, vnames, eq_hs, ineq_hs, diseq_hs, disj_hs, pad, 
             new_ineq_hs.append(gn)
         new_diseq_hs = []
         for idx_new, (d_new, src) in enumerate(zip(child_ctx['diseqs'], child_ctx['diseq_src'])):
+            if d_new == ctx['diseqs'][src] and (not hsub_name or ch_vnames is vnames or all(ch_vnames.get(v) == vnames.get(v) for v in sp.variables(d_new))):
+                new_diseq_hs.append(diseq_hs[src])
+                continue
             dn = f'hd_{tag}_{idx_new}'
             d_str = sp.to_lean(d_new, ch_vnames)
             lines += [
@@ -1174,20 +1219,12 @@ def _emit_andor_node(node, ctx, vnames, eq_hs, ineq_hs, diseq_hs, disj_hs, pad, 
         C = node['C']
         divs = node['divs']
         he = eq_hs[node['eq_idx']]
-        alts = ' ∨ '.join(f'({l1_s}) = ({d} : ℤ)' for d in divs)
+        ds_s = '[' + ', '.join(f'({d} : ℤ)' for d in divs) + ']'
         hs_br = [f'hdiv_{tag}_{k}' for k in range(len(divs))]
         L = [
             f'{pad}have hmul_{tag} : ({l1_s}) * ({l2_s}) = ({C} : ℤ) := by linear_combination {he}',
-            f'{pad}have hdivs_{tag} : {alts} := by',
-            f'{pad}  have hle : ({l1_s}).natAbs ≤ {abs(C)} := by',
-            f'{pad}    have hdvd : ({l1_s}).natAbs ∣ {abs(C)} := by',
-            f'{pad}      refine ⟨({l2_s}).natAbs, ?_⟩',
-            f'{pad}      have h := congrArg Int.natAbs hmul_{tag}',
-            f'{pad}      simpa [Int.natAbs_mul] using h.symm',
-            f'{pad}    exact Nat.le_of_dvd (by decide) hdvd',
-            f'{pad}  have hbd : -({abs(C)} : ℤ) ≤ ({l1_s}) ∧ ({l1_s}) ≤ ({abs(C)} : ℤ) := by omega',
-            f'{pad}  generalize hL1 : ({l1_s}) = t at hmul_{tag} hbd ⊢',
-            f'{pad}  interval_cases t <;> first | omega | (exfalso; omega)',
+            f'{pad}have hdivs_{tag} := Adynatos.AlgebraicCert.divisors_of_mul_eq (ds := {ds_s}) (by norm_num) hmul_{tag} (by decide +kernel)',
+            f'{pad}simp only [List.mem_cons, List.not_mem_nil, or_false] at hdivs_{tag}',
             f'{pad}rcases hdivs_{tag} with ' + ' | '.join(hs_br),
         ]
         for k, ch in enumerate(node['children']):

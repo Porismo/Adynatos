@@ -22,7 +22,7 @@ from recheck import recheck, source_order
 from leanpipe import checked_cmd, tool, tool_env, write_json, publish, replay, require
 
 MODULES = ['AdynatosCatalogue','AdynatosResidues','AdynatosForward','AdynatosRules','Probe']
-RESIDUE_MODULES = {'Dilation','Exhaustive','QuadraticDivisor','NormFactor','QuadraticIdentity','LinkedIdentity'}
+RESIDUE_MODULES = {'AdynatosResidues','Dilation','Exhaustive','QuadraticDivisor','NormFactor','QuadraticIdentity','LinkedIdentity'}
 OPTIONS = 'set_option maxHeartbeats 0\nset_option maxRecDepth 8192\n'
 CACHE_VERSION = 'v1'
 
@@ -63,18 +63,74 @@ def _cache_dir():
     return base/'adynatos'/'oleans'
 
 
-def _cache_key(env, lean):
+def _module_cache_key(mods, env, lean):
+    """Content-addressed cache key for an ordered tuple of static `lean/*.lean` modules."""
     stamps = _mathlib_fingerprints(env)
     if stamps is None:
         return None
     version = checked_cmd([lean, '--version'], ROOT, env, stdout=subprocess.PIPE).strip()
     h = hashlib.sha256()
     h.update(f'{CACHE_VERSION}\0{version}\0-j2\0-s131072\0'.encode())
-    for mod in MODULES:
+    for mod in mods:
         src = (ROOT/'lean'/(mod+'.lean')).read_bytes()
         h.update(mod.encode() + b'\0' + hashlib.sha256(src).digest())
     h.update(json.dumps(stamps, separators=(',', ':')).encode())
     return h.hexdigest()[:32]
+
+
+def _cache_key(env, lean):
+    return _module_cache_key(MODULES, env, lean)
+
+
+def _local_deps(mod, seen=None):
+    """Topological order of static `lean/*.lean` dependencies of `mod`, ending with `mod`."""
+    if seen is None:
+        seen = set()
+    out = []
+    path = ROOT/'lean'/(mod+'.lean')
+    if mod in seen or not path.is_file():
+        return out
+    seen.add(mod)
+    for line in path.read_text().splitlines():
+        m = re.match(r'^\s*import\s+([A-Za-z][A-Za-z0-9_]*)\s*$', line)
+        if m and (ROOT/'lean'/(m[1]+'.lean')).is_file():
+            out.extend(_local_deps(m[1], seen))
+    out.append(mod)
+    return out
+
+
+def prepare_step_module(mod, src, env, lean, compile_one):
+    """Copy `lean/<mod>.lean` into `src` and compile or reuse its verified `.olean` cache entry."""
+    if (src/(mod+'.olean')).is_file():
+        return ''
+    shutil.copyfile(ROOT/'lean'/(mod+'.lean'), src/(mod+'.lean'))
+    disabled = os.environ.get('ADYNATOS_NO_CACHE', '').lower() in {'1', 'true', 'yes'}
+    entry = None
+    if not disabled:
+        deps = tuple(_local_deps(mod))
+        key = _module_cache_key(deps, env, lean)
+        if key:
+            entry = _cache_dir()/f'mod-{mod}-{key}'
+            cached = entry/(mod+'.olean')
+            if cached.is_file():
+                try:
+                    shutil.copyfile(cached, src/(mod+'.olean'))
+                    return ''
+                except OSError:
+                    pass
+    log = compile_one(mod)
+    if entry is not None and not (entry/(mod+'.olean')).is_file():
+        tmp = None
+        try:
+            entry.parent.mkdir(parents=True, exist_ok=True)
+            tmp = entry.parent/f'.tmp-{entry.name}-{os.getpid()}-{uuid.uuid4().hex[:8]}'
+            tmp.mkdir()
+            shutil.copyfile(src/(mod+'.olean'), tmp/(mod+'.olean'))
+            tmp.rename(entry)
+        except OSError:
+            if tmp is not None:
+                shutil.rmtree(tmp, ignore_errors=True)
+    return log
 
 
 def prepare_modules(src, env, lean, compile_one):
@@ -191,22 +247,27 @@ def _steps_modules(seeds):
         modules.append('Coupled')
     if methods & {'algebraic_cert', 'lrat', 'compose_andor'}:
         modules.append('AlgebraicCert')
+    if 'mod_eq' in methods:
+        modules.append('AdynatosResidues')
     if 'lrat' in methods:
         modules.append('Lrat')
     if 'descent2' in methods:
         modules.append('Descent2')
-    if 'reciprocity' in methods:
-        modules.extend(['CubeSymbol', 'SplitNorm', 'QuadraticIdentity', 'Reciprocity'])
+    if any(s.get('method') == 'reciprocity' and s.get('plan', {}).get('kind') == 'quartic' for s in used):
+        modules.append('QuarticReciprocity')
+    if any(s.get('method') == 'reciprocity' and s.get('plan', {}).get('kind') != 'quartic' for s in used):
+        modules.extend(['CubeSymbol', 'SplitNorm', 'Reciprocity'])
     modules = list(dict.fromkeys(modules))
     return modules, used, methods
 
 
-def propose(cases, src, compile_one, imports):
+def propose(cases, src, compile_one, imports, env=None, lean=None, compile_leaf=None):
     """Select a checked intermediate lemma from the elaborated hypotheses."""
     batch = imports+OPTIONS+''.join(
         f'#polynomials "{k}" : ({v})\n' for k,v in cases.items())
     (src/'Equations.lean').write_text(batch)
-    records = [json.loads(s[12:]) for s in compile_one('Equations').splitlines()
+    run_leaf = compile_leaf or compile_one
+    records = [json.loads(s[12:]) for s in run_leaf('Equations').splitlines()
                if s.startswith('POLYNOMIALS ')]
     require([r['id'] for r in records] == list(cases), 'missing polynomial records')
     seeds = {}
@@ -257,8 +318,11 @@ def propose(cases, src, compile_one, imports):
     if seeds:
         modules, used, methods = _steps_modules(seeds.values())
         for mod in modules:
-            shutil.copyfile(ROOT/'lean'/(mod+'.lean'),src/(mod+'.lean'))
-            compile_one(mod)
+            if env is not None and lean is not None:
+                prepare_step_module(mod, src, env, lean, compile_one)
+            else:
+                shutil.copyfile(ROOT/'lean'/(mod+'.lean'),src/(mod+'.lean'))
+                compile_one(mod)
         if 'paired_forms' in methods:
             fields = {s['plan']['module'] for s in used if s.get('method')=='paired_forms'}
             for mod,path in norm_laws.libraries(fields).items():
@@ -334,17 +398,20 @@ def search(cases, depth, out, facts_dir=None, *, targets=None, declarations=None
         def compile_one(mod):
             return checked_cmd([lean,'-j2','-s131072','-o',mod+'.olean',mod+'.lean'],
                                src,env,stdout=subprocess.PIPE)
+        def compile_leaf(mod):
+            return checked_cmd([lean,'-j2','-s131072',mod+'.lean'],
+                               src,env,stdout=subprocess.PIPE)
         log = prepare_modules(src, env, lean, compile_one)
         facts = import_facts(facts_dir,src,compile_one)
         imports = 'import Probe\n' + ('import Facts\n' if facts else '')
-        seeds = propose(cases,src,compile_one,imports)
+        seeds = propose(cases,src,compile_one,imports,env=env,lean=lean,compile_leaf=compile_leaf)
         if seeds:
             imports += 'import Steps\n'
         queries = imports+OPTIONS+''.join(
             f'#probe "{k}" {depth}{using(seeds.get(k),facts)} : ({v})\n' for k,v in cases.items())
         (src/'Requests.lean').write_text(queries)
         print('Searching',len(cases),'claims',flush=True)
-        log += compile_one('Requests')
+        log += compile_leaf('Requests')
         (src/'search.log').write_text(log)
         records = [json.loads(line[9:]) for line in log.splitlines() if line.startswith('ADYNATOS ')]
         require([r['id'] for r in records] == list(cases), 'missing or unexpected search record')
@@ -370,16 +437,20 @@ def search(cases, depth, out, facts_dir=None, *, targets=None, declarations=None
             # Replaying generated branches directly avoids costly elaboration of
             # pretty-printed reflected certificates. Both routes use the same checkers.
             tactic = replay_tactic
+            precompiled = None
             if not tactic:
                 claims.write_text(header + claims_text(rows,facts=facts))
-                test = subprocess.run([lean,'-j2','-s131072','Claims.lean'],cwd=src,env=env,
-                                      stdout=subprocess.PIPE,stderr=subprocess.STDOUT)
+                test = subprocess.run([lean,'-j2','-s131072','-o','Claims.olean','Claims.lean'],
+                                      cwd=src,env=env,stdout=subprocess.PIPE,stderr=subprocess.STDOUT)
                 if test.returncode:
                     (src/'term_rendering.log').write_bytes(test.stdout)
                     tactic = True
+                else:
+                    precompiled = test.stdout.decode(errors='replace')
             if tactic:
                 claims.write_text(header + claims_text(rows,True,facts))
-            audit = replay(src,[],names,True,libraries=[],prefix=targets or ())
+            audit = replay(src,[],names,True,libraries=[],prefix=targets or (),
+                           precompiled_claims=precompiled)
             audit['proof_format'] = 'lean_tactic' if tactic else 'lean_terms'
         audit.update(round_limit=depth,facts=facts,results=rows,proved=len(names),unknown=len(cases)-len(names))
         write_json(src/'audit.json',audit)

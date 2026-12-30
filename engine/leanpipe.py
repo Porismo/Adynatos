@@ -132,7 +132,7 @@ def compile_module(src,module,env,lean):
     return msg
 
 
-def replay(src,modules,names,nanoda=True,threads=2,libraries=LIB,*,prefix=()):
+def replay(src,modules,names,nanoda=True,threads=2,libraries=LIB,*,prefix=(),precompiled_claims=None):
     """Compile from text and export optional target definitions before the proof roots."""
     env=tool_env()
     lean=tool('lean',env)
@@ -149,7 +149,13 @@ def replay(src,modules,names,nanoda=True,threads=2,libraries=LIB,*,prefix=()):
         out.append(compile_one(m))
     with ThreadPoolExecutor(max_workers=threads) as pool:
         out.extend(pool.map(compile_one,modules))
-    roots=compile_one('Claims')
+    if precompiled_claims is not None:
+        found=untrusted((Path(src)/'Claims.lean').read_text(),precompiled_claims)
+        require(found is None,f'untrusted Lean dependency in Claims: {found}')
+        print('Lean checked Claims',flush=True)
+        roots='Claims\n'+precompiled_claims
+    else:
+        roots=compile_one('Claims')
     out.append(roots)
     for name in names:
         match=re.search(r"'"+re.escape(name)+r"' depends on axioms: \[([^\]]*)\]",roots)
