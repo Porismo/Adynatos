@@ -26,7 +26,7 @@ The eight doctrinal principles (P1–P8) are mandatory across all original and n
 7. **P7. Explicit-Context, Zero-Search Tactic Hygiene** — **zero `simp_all`**, **zero bare `simp`**, **zero unconstrained `linarith` / `nlinarith`** (always `simp only [...]`, `linarith only [...]`, `nlinarith only [...]`), **zero `interval_cases`** over wide numeric ranges, **`decide +kernel`** over elaborator `decide` on tables/moduli, and prefer `linear_combination` over `ring`.
 8. **P8. Minimal Dependency Closure & Modular Compilation** — keep `lean/*.lean` imports minimal, split unrelated heavy libraries (as with `QuarticReciprocity.lean` vs. `Reciprocity.lean`), route only needed modules in `theorems._steps_modules`, cache static step `.olean` modules via `prepare_step_module`, and never write `.olean` files for leaf queries (`Equations.lean`, `Requests.lean`).
 
-When adding a new engine or emitter, add corresponding proof-size, tactic-hygiene, import-closure, and solvable-control latency assertions to [`tests/test_performance_rubric.py`](tests/test_performance_rubric.py).
+When adding a new engine or emitter, add corresponding proof-size, tactic-hygiene, import-closure, and solvable-control latency assertions to [`tests/test_performance_doctrine.py`](tests/test_performance_doctrine.py).
 
 ## 3. Repository Layout
 
@@ -42,7 +42,7 @@ Always activate elan (`export PATH="$HOME/.elan/bin:$PATH"`) and run commands fr
 
 ```sh
 # 1. Automated Performance Doctrine & soundness checks (< 1 s)
-python3 -BS -m unittest -v tests.test_performance_rubric
+python3 -BS -m unittest -v tests.test_performance_doctrine
 
 # 2. Targeted live Lean + Nanoda tests for touched modules
 lake env python3 -BS -m unittest -v tests.test_<module>

@@ -1,7 +1,8 @@
 """Automated enforcement of the Adynatos Performance Doctrine (docs/performance-doctrine.md).
 
 Checks Law 0 + all eight doctrine principles across both original and new engines,
-and verifies the doctrine document and root AGENTS.md mandate remain intact:
+and verifies the doctrine document, root AGENTS.md mandate, witness short-circuit
+soundness, modular engine splits, and CI LPT shard balance remain intact:
   P1. Full decomposition & factorization (Tarjan components, block SOS)
   P2. Canonical quotienting & symmetry collapse
   P3. Cheap-before-expensive witness screening (< 100 ms on solvable controls)
@@ -11,6 +12,7 @@ and verifies the doctrine document and root AGENTS.md mandate remain intact:
   P7. Explicit-context, zero-search tactic hygiene (0 `simp_all`, 0 bare `linarith`, 0 `interval_cases`)
   P8. Minimal dependency closure & zero untrusted tokens across all `lean/*.lean`
 """
+import importlib.util
 from pathlib import Path
 import re
 import time
@@ -18,14 +20,21 @@ import unittest
 
 import theorems
 import algebraic_cert
+import andor
+import andor_emit
 import compose
 import descent2
+import ilp_cert
 import leanpipe
+import linked_identity as linked
 import lrat
+import nullstellensatz
 import poly
 import quadratic_identity as qi
 import reciprocity
 import registry
+import sat_cdcl
+import sos_cert
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -38,7 +47,7 @@ def _has_bare_linarith(proof_src):
     return False
 
 
-class PerformanceRubricTests(unittest.TestCase):
+class PerformanceDoctrineTests(unittest.TestCase):
     def test_soundness_and_minimal_import_closure(self):
         # Verify the Performance Doctrine doc and root AGENTS.md mandate exist and link cleanly.
         doctrine = ROOT / 'docs' / 'performance-doctrine.md'
@@ -46,6 +55,7 @@ class PerformanceRubricTests(unittest.TestCase):
         self.assertTrue(doctrine.is_file(), 'missing docs/performance-doctrine.md')
         self.assertTrue(agents_md.is_file(), 'missing AGENTS.md')
         self.assertIn('docs/performance-doctrine.md', agents_md.read_text())
+        self.assertIn('tests/test_performance_doctrine.py', agents_md.read_text())
 
         # P8 + Hard Soundness: zero untrusted tokens in every Lean file.
         lean_files = sorted((ROOT / 'lean').glob('*.lean'))
@@ -53,6 +63,10 @@ class PerformanceRubricTests(unittest.TestCase):
         for path in lean_files:
             bad = leanpipe.untrusted(path.read_text(), '')
             self.assertIsNone(bad, f'untrusted tokens in {path.name}: {bad}')
+
+        # P7 legacy smell guard: zero `simp_all` in Exhaustive.lean and zero `interval_cases` in divisor_cover.py.
+        self.assertNotIn('simp_all', (ROOT / 'lean' / 'Exhaustive.lean').read_text())
+        self.assertNotIn('interval_cases', (ROOT / 'engine' / 'divisor_cover.py').read_text())
 
         # Verify stripped unnecessary imports (check `import` lines, not docstrings).
         def imports_of(name):
@@ -73,6 +87,11 @@ class PerformanceRubricTests(unittest.TestCase):
         cr_imp = imports_of('Reciprocity.lean')
         for mod in ('QuadraticIdentity', 'SumTwoSquares', 'QuadraticReciprocity'):
             self.assertNotIn(mod, cr_imp)
+
+        li_src = (ROOT / 'lean' / 'LinkedIdentity.lean').read_text()
+        self.assertEqual(li_src.splitlines()[:2], ['import HilbertSymbol', 'import QuadraticIdentity'])
+        self.assertNotIn('IntervalCases', imports_of('LinkedIdentity.lean'))
+        self.assertNotIn('IntervalCases', imports_of('HilbertSymbol.lean'))
 
     def test_minimal_steps_modules_routing(self):
         # Pure quartic reciprocity must not pull in CubeSymbol/SplitNorm/QuadraticIdentity.
@@ -106,7 +125,7 @@ class PerformanceRubricTests(unittest.TestCase):
             self.assertFalse(_has_bare_linarith(proof))
             tot_lines += proof.count('\n') + 1
             tot_nn += proof.count('norm_num')
-        # Down from 3,745 lines and 1,974 `norm_num` before the rubric!
+        # Down from 3,745 lines and 1,974 `norm_num` before the doctrine!
         self.assertLess(tot_lines, 650)
         self.assertLess(tot_nn, 300)
 
@@ -157,6 +176,20 @@ class PerformanceRubricTests(unittest.TestCase):
             _, proof = reciprocity.emit(p, 'ab', pl)
             self.assertNotIn('simp_all', proof)
             self.assertLessEqual(proof.count('\n') + 1, 22)
+
+    def test_linked_identity_hygiene_and_control_latency(self):
+        curve_unsat = {'aaaa': 1, 'ab': 1, 'bbb': 1, 'bb': 1, '': -3}
+        curve_ctrl = {'aaaa': 1, 'ab': 1, 'bbb': 1, 'bb': 1}
+        t0 = time.perf_counter()
+        self.assertIsNone(linked.discover([compose.tree(curve_ctrl, {'a': 0, 'b': 1})]))
+        self.assertLess(time.perf_counter() - t0, 0.1)
+
+        seed = linked.discover([compose.tree(curve_unsat, {'a': 0, 'b': 1})])
+        self.assertIsNotNone(seed)
+        _, proof = linked.emit(seed['poly'], seed['variables'], seed['plan'])
+        self.assertNotIn('simp_all', proof)
+        self.assertNotIn('interval_cases', proof)
+        self.assertFalse(_has_bare_linarith(proof))
 
     def test_algebraic_cert_pruning_hygiene_and_block_sos(self):
         # Diamond ILP + 2 decoy GCD inequalities must drop both decoys and emit 0 bare `linarith`.
@@ -231,6 +264,66 @@ class PerformanceRubricTests(unittest.TestCase):
         self.assertIsNone(algebraic_cert.discover(rec))
         self.assertIsNone(compose.discover_context(rec, registry.METHODS))
         self.assertLess(time.perf_counter() - t0, 0.1)
+
+    def test_witness_short_circuit_soundness(self):
+        # Complete-parse solvable control with diseq (x^4 - y^4 = 15z^4, xyz != 0; witness (2, 1, 1)).
+        eq = poly.to_tree({((0, 4),): 1, ((1, 4),): -1, ((2, 4),): -15})
+        diseq = dict(poly=poly.to_tree({((0, 1), (1, 1), (2, 1)): 1}), hyp=4)
+        base = dict(id='q15', all_read=True, polynomials=[eq], divides=[], inequalities=[],
+                    disequalities=[diseq], nonzeros=[], disjunctions=[], int_vars=[0, 1, 2])
+        self.assertTrue(theorems._record_has_small_witness(base))
+
+        # Incomplete parse (`all_read=False` or missing) or `divides` MUST NEVER skip `#probe`.
+        self.assertFalse(theorems._record_has_small_witness(dict(base, all_read=False)))
+        no_flag = dict(base)
+        no_flag.pop('all_read')
+        self.assertFalse(theorems._record_has_small_witness(no_flag))
+        self.assertFalse(theorems._record_has_small_witness(dict(base, divides=[[2, ['var', 0]]])))
+
+        # Strict inequality (`x > 0` violated at x = 0) and `nonzeros` (`!(x=0 ∧ y=0)` violated at (0,0)).
+        zero_eq = poly.to_tree({((0, 2),): 1, ((1, 2),): 1})
+        strict_in = dict(poly=poly.to_tree({((0, 1),): 1}), strict=True, hyp=3)
+        self.assertFalse(theorems._record_has_small_witness(
+            dict(id='strict_unsat', all_read=True, polynomials=[zero_eq], divides=[],
+                 inequalities=[strict_in], disequalities=[], nonzeros=[], disjunctions=[], int_vars=[0, 1])))
+        nz = dict(polys=[poly.to_tree({((0, 1),): 1}), poly.to_tree({((1, 1),): 1})], hyp=3)
+        self.assertFalse(theorems._record_has_small_witness(
+            dict(id='nz_unsat', all_read=True, polynomials=[zero_eq], divides=[],
+                 inequalities=[], disequalities=[], nonzeros=[nz], disjunctions=[], int_vars=[0, 1])))
+        # Impossible equation has no witness.
+        unsat_eq = poly.to_tree({((0, 2),): 1, ((1, 2),): 1, (): -3})
+        self.assertFalse(theorems._record_has_small_witness(
+            dict(id='unsat', all_read=True, polynomials=[unsat_eq], divides=[],
+                 inequalities=[], disequalities=[], nonzeros=[], disjunctions=[], int_vars=[0, 1])))
+
+    def test_modular_engine_reexports(self):
+        self.assertIs(algebraic_cert.prove_ilp, ilp_cert.prove_ilp)
+        self.assertIs(algebraic_cert.prove_nullstellensatz, nullstellensatz.prove_nullstellensatz)
+        self.assertIs(algebraic_cert.prove_sos, sos_cert.prove_sos)
+        self.assertIs(algebraic_cert.sos_bounds, sos_cert.sos_bounds)
+        self.assertIs(algebraic_cert.sos_decompose_poly, sos_cert.sos_decompose_poly)
+        self.assertIs(algebraic_cert.ldlt_decompose, sos_cert.ldlt_decompose)
+        self.assertIs(lrat.solve_cnf_lrat, sat_cdcl.solve_cnf_lrat)
+        self.assertIs(lrat.verify_lrat, sat_cdcl.verify_lrat)
+        self.assertIs(lrat.prune_lrat_steps, sat_cdcl.prune_lrat_steps)
+        self.assertIs(lrat.extract_unsat_core, sat_cdcl.extract_unsat_core)
+        self.assertIs(compose.discover_context, andor.discover_context)
+        self.assertIs(compose.solve_context, andor.solve_context)
+        self.assertIs(compose.emit_context, andor_emit.emit_context)
+
+    def test_ci_lpt_shard_partition(self):
+        spec = importlib.util.spec_from_file_location('run_tests', ROOT / '.github' / 'scripts' / 'run_tests.py')
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        modules = sorted(f'tests.{p.stem}' for p in (ROOT / 'tests').glob('test_*.py'))
+        buckets = mod.assign_shards(modules, 8)
+        self.assertEqual(len(buckets), 8)
+        flat = [m for b in buckets for m in b]
+        self.assertEqual(sorted(flat), sorted(modules))
+        self.assertEqual(len(flat), len(set(flat)))
+        loads = [sum(mod.WEIGHTS.get(m, mod.DEFAULT_WEIGHT) for m in b) for b in buckets]
+        self.assertGreater(min(loads), 0)
+        self.assertLess(max(loads) / min(loads), 1.35)
 
 
 if __name__ == '__main__':
