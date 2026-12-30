@@ -111,19 +111,18 @@ def _sign(plan, H, T, xv, yv, text, fP):
         if len(beta) == 1:
             out.append(f'have hbeta : (0 : ℤ) < {beta[0]} := by norm_num')
         elif s.get('k') is None:
-            out.append(f'have hbeta : (0 : ℤ) < {text(beta)} := by nlinarith [sq_nonneg (2*{beta[2]}*{xv} + ({beta[1]}))]')
+            out.append(f'have hbeta : (0 : ℤ) < {text(beta)} := by nlinarith only [sq_nonneg (2*{beta[2]}*{xv} + ({beta[1]}))]')
         else:
             k_v = s['k']
             out += [f'have hbeta : (0 : ℤ) < {text(beta)} := by',
                     f'  rcases le_or_gt {xv} ({k_v}) with h | h <;>',
-                    f'    nlinarith [sq_nonneg ({xv} - ({k_v})), sq_nonneg ({xv} - ({k_v}) - 1)]']
+                    f'    nlinarith only [h, sq_nonneg ({xv} - ({k_v})), sq_nonneg ({xv} - ({k_v}) - 1)]']
         out += [
-            f'have hsum : (0 : ℤ) < ({kappa} : ℤ) * ({H}) + ({T}) := by linarith',
+            f'have hsum : (0 : ℤ) < ({kappa} : ℤ) * ({H}) + ({T}) := by linarith only [hbeta]',
             f'have hprod_pos : (0 : ℤ) < (({kappa} : ℤ) * ({H})) * ({T}) := by',
-            f'  have heq_p : (({kappa} : ℤ) * ({H})) * ({T}) = ({kappa} : ℤ) * (({H}) * ({T})) := by ring',
-            f'  rw [heq_p, iden]; exact mul_pos (by norm_num) {positive}',
+            f'  rw [mul_assoc, iden]; exact mul_pos (by norm_num) {positive}',
             f'have hkap : (0 : ℤ) < ({kappa} : ℤ) * ({H}) := {NS}.sum_pos rfl hprod_pos hsum.le',
-            f'have pos : (0 : ℤ) < {H} := by nlinarith',
+            f'have pos : (0 : ℤ) < {H} := pos_of_mul_pos_right hkap (by norm_num)',
         ]
         return out
     if s['kind'] == 'quadratic':

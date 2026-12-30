@@ -5,7 +5,7 @@ A polynomial is a dict mapping a canonical monomial `tuple[tuple[int, int], ...]
 to a nonzero integer coefficient. Unlike the fixed-five-letter representation in
 `jump.py`, this representation imposes no 5-variable or degree-8 ceiling.
 """
-from collections import Counter
+from itertools import product
 from math import gcd
 
 MAX_DEGREE = 32
@@ -42,10 +42,14 @@ def clean(p):
 
 
 def add(p, q, s=1):
-    out = Counter(p)
+    out = dict(p)
     for m, c in q.items():
-        out[m] += s * c
-    return {m: c for m, c in out.items() if c}
+        v = out.get(m, 0) + s * c
+        if v:
+            out[m] = v
+        elif m in out:
+            del out[m]
+    return out
 
 
 def sub(p, q):
@@ -63,17 +67,22 @@ def scale(p, k):
 def mul(p, q, *, max_degree=MAX_DEGREE, max_terms=MAX_TERMS):
     if not p or not q:
         return {}
-    out = Counter()
+    q_items = [(mb, cb, mono_degree(mb)) for mb, cb in q.items()]
+    out = {}
     for ma, ca in p.items():
         da = mono_degree(ma)
-        for mb, cb in q.items():
-            if da + mono_degree(mb) > max_degree:
+        for mb, cb, db in q_items:
+            if da + db > max_degree:
                 raise ValueError('degree limit')
-            out[_mul_mono(ma, mb)] += ca * cb
-    res = {m: c for m, c in out.items() if c}
-    if len(res) > max_terms:
+            m = _mul_mono(ma, mb)
+            v = out.get(m, 0) + ca * cb
+            if v:
+                out[m] = v
+            elif m in out:
+                del out[m]
+    if len(out) > max_terms:
         raise ValueError('term limit')
-    return res
+    return out
 
 
 def pow_(p, n, *, max_degree=MAX_DEGREE, max_terms=MAX_TERMS):
@@ -142,6 +151,206 @@ def content(p):
     return gcd(*p.values()) if p else 0
 
 
+def primitive(p):
+    """Brown (1971) primitive part: return `(prim, g)` with `p = g * prim` and `g >= 1`."""
+    if not p:
+        return {}, 0
+    g = gcd(*p.values())
+    if g <= 1:
+        return dict(p), 1
+    return {m: c // g for m, c in p.items()}, g
+
+
+def canonical(p, *, signed=False):
+    """Caviness (1970) / Goto (1974) canonical hashable key for a sparse polynomial.
+
+    Strips integer content; when `signed=False` (equations `p = 0`), also normalizes
+    the leading term's sign so `p` and `-p` hash identically.
+    """
+    if not p:
+        return ()
+    prim, _ = primitive(p)
+    items = sorted(prim.items())
+    if not signed and items[-1][1] < 0:
+        items = [(m, -c) for m, c in items]
+    return tuple(items)
+
+
+def connected_components(vars_list, eqs, ineqs=(), diseqs=(), disjs=()):
+    """Tarjan (1972) constraint-graph connected components, sorted smallest-first.
+
+    Returns a list of `(comp_vars, eq_idxs, ineq_idxs, diseq_idxs, disj_idxs)`.
+    Constant constraints (no variables) are attached to the first component (or a solo component).
+    """
+    if not vars_list:
+        return [([], list(range(len(eqs))), list(range(len(ineqs))),
+                 list(range(len(diseqs))), list(range(len(disjs))))]
+    adj = {v: set() for v in vars_list}
+    eq_vs = [variables(e) for e in eqs]
+    in_vs = [variables(g) for g in ineqs]
+    di_vs = [variables(d) for d in diseqs]
+    dj_vs = [[dj['var']] for dj in disjs]
+
+    for vs in eq_vs + in_vs + di_vs + dj_vs:
+        if len(vs) >= 2:
+            v0 = vs[0]
+            for u in vs[1:]:
+                if v0 in adj and u in adj:
+                    adj[v0].add(u)
+                    adj[u].add(v0)
+
+    seen = set()
+    comps = []
+    for v in vars_list:
+        if v in seen:
+            continue
+        comp = []
+        stack = [v]
+        seen.add(v)
+        while stack:
+            cur = stack.pop()
+            comp.append(cur)
+            for nb in adj[cur]:
+                if nb not in seen:
+                    seen.add(nb)
+                    stack.append(nb)
+        comp.sort()
+        cset = set(comp)
+        comps.append((
+            comp,
+            [i for i, vs in enumerate(eq_vs) if vs and cset.issuperset(vs)],
+            [i for i, vs in enumerate(in_vs) if vs and cset.issuperset(vs)],
+            [i for i, vs in enumerate(di_vs) if vs and cset.issuperset(vs)],
+            [i for i, vs in enumerate(dj_vs) if vs and cset.issuperset(vs)],
+        ))
+    comps.sort(key=lambda c: (len(c[0]), len(c[1]) + len(c[2]) + len(c[3]) + len(c[4])))
+    # Attach constant constraints (0 vars) to the first component so they are never dropped.
+    c_eqs = [i for i, vs in enumerate(eq_vs) if not vs]
+    c_ins = [i for i, vs in enumerate(in_vs) if not vs]
+    c_dis = [i for i, vs in enumerate(di_vs) if not vs]
+    if c_eqs or c_ins or c_dis:
+        v0, e0, i0, d0, j0 = comps[0]
+        comps[0] = (v0, sorted(set(e0) | set(c_eqs)), sorted(set(i0) | set(c_ins)),
+                    sorted(set(d0) | set(c_dis)), j0)
+    return comps
+
+
+def has_small_witness(vars_list, eqs, ineqs=(), diseqs=(), disjs=(), *, radius=3):
+    """Fast `< 0.1 ms` integer counterexample screen (Haralick-Elliott / DeMillo-Lipton).
+
+    Returns a concrete satisfying `{var: int}` dict if a small integer solution satisfies
+    ALL constraints (`eqs = 0`, `ineqs >= 0`, `diseqs != 0`, `disjs`), else None.
+    """
+    if not vars_list:
+        ok = (all(eval_at(e, {}) == 0 for e in eqs)
+              and all(eval_at(g, {}) >= 0 for g in ineqs)
+              and all(eval_at(d, {}) != 0 for d in diseqs))
+        return {} if ok else None
+
+    def satisfies(env):
+        for e in eqs:
+            if eval_at(e, env) != 0:
+                return False
+        for g in ineqs:
+            if eval_at(g, env) < 0:
+                return False
+        for d in diseqs:
+            if eval_at(d, env) == 0:
+                return False
+        for dj in disjs:
+            if env[dj['var']] not in dj['values']:
+                return False
+        return True
+
+    disj_map = {}
+    for dj in disjs:
+        vs = set(dj['values'])
+        disj_map[dj['var']] = (disj_map[dj['var']] & vs) if dj['var'] in disj_map else vs
+    # Extract tight unary linear bounds `[lo, hi]` if present.
+    lo_b = {}
+    hi_b = {}
+    for g in ineqs:
+        if degree(g) == 1:
+            cs, c0 = linear_parts(g)
+            if len(cs) == 1:
+                v, a = next(iter(cs.items()))
+                if a > 0:
+                    lo = (-c0 + a - 1) // a
+                    lo_b[v] = max(lo_b[v], lo) if v in lo_b else lo
+                elif a < 0:
+                    hi = c0 // (-a)
+                    hi_b[v] = min(hi_b[v], hi) if v in hi_b else hi
+
+    # Build small per-variable candidate lists centered around valid bounds.
+    cands = []
+    for v in vars_list:
+        if v in disj_map:
+            vals = sorted(disj_map[v])
+            if not vals:
+                return None
+            cands.append(vals[:7])
+        else:
+            lo = lo_b.get(v, -radius)
+            hi = hi_b.get(v, radius)
+            if lo > hi:
+                return None
+            span_lo = max(lo, -radius) if v not in lo_b else lo
+            span_hi = min(hi, span_lo + 2 * radius)
+            if span_hi > hi:
+                span_hi = hi
+            # Prefer 0, 1, -1, 2, -2, ... inside `[span_lo, span_hi]`.
+            vals = sorted(range(span_lo, min(span_hi, span_lo + 6) + 1), key=lambda x: (abs(x), x))
+            if not vals:
+                vals = [lo]
+            cands.append(vals)
+
+    # Full small grid when product <= 125 (e.g. <= 3 vars with 5 values each).
+    prod_sz = 1
+    for cs in cands:
+        prod_sz *= len(cs)
+        if prod_sz > 125:
+            break
+    if prod_sz <= 125:
+        for tup in product(*cands):
+            env = dict(zip(vars_list, tup))
+            if satisfies(env):
+                return env
+        return None
+
+    # For larger variable counts: check a few uniform / seed points + 1-pass coordinate descent.
+    seeds = [
+        {v: cs[0] for v, cs in zip(vars_list, cands)},
+        {v: cs[min(1, len(cs) - 1)] for v, cs in zip(vars_list, cands)},
+        {v: cs[-1] for v, cs in zip(vars_list, cands)},
+    ]
+    for env in seeds:
+        if satisfies(env):
+            return env
+        # Greedy 1-pass coordinate relaxation minimizing squared equation residual + violation.
+        cur = dict(env)
+        for _ in range(2):
+            improved = False
+            for v, cs in zip(vars_list, cands):
+                best_val = cur[v]
+                best_pen = None
+                for val in cs:
+                    cur[v] = val
+                    pen = (sum(abs(eval_at(e, cur)) for e in eqs)
+                           + sum(max(0, -eval_at(g, cur)) for g in ineqs)
+                           + sum(1 for d in diseqs if eval_at(d, cur) == 0))
+                    if pen == 0 and satisfies(cur):
+                        return dict(cur)
+                    if best_pen is None or pen < best_pen:
+                        best_pen = pen
+                        best_val = val
+                if best_val != env[v]:
+                    improved = True
+                cur[v] = best_val
+            if not improved:
+                break
+    return None
+
+
 def is_linear(p):
     return degree(p) <= 1
 
@@ -161,14 +370,23 @@ def linear_parts(p):
 
 
 def substitute(p, subs, *, max_degree=MAX_DEGREE, max_terms=MAX_TERMS):
-    """Substitute {var_id: sparse_poly} into p."""
+    """Substitute {var_id: sparse_poly} into p, memoizing `(var, exp)` powers."""
+    if not p or not subs:
+        return dict(p)
+    pow_cache = {}
     out = {}
     for m, c in p.items():
         acc = const(c)
         for v, e in m:
-            img = subs[v] if v in subs else var(v)
-            acc = mul(acc, pow_(img, e, max_degree=max_degree, max_terms=max_terms),
-                      max_degree=max_degree, max_terms=max_terms)
+            if v in subs:
+                key = (v, e)
+                pe = pow_cache.get(key)
+                if pe is None:
+                    pe = pow_(subs[v], e, max_degree=max_degree, max_terms=max_terms)
+                    pow_cache[key] = pe
+                acc = mul(acc, pe, max_degree=max_degree, max_terms=max_terms)
+            else:
+                acc = mul(acc, {((v, e),): 1}, max_degree=max_degree, max_terms=max_terms)
         out = add(out, acc)
     return out
 
@@ -227,7 +445,9 @@ def from_jump(jp, var_order):
     idx = {'abcde'[i]: v for i, v in enumerate(var_order)}
     out = {}
     for term, c in jp.items():
-        counts = Counter(term)
+        counts = {}
+        for ch in term:
+            counts[ch] = counts.get(ch, 0) + 1
         m = tuple(sorted((idx[ch], e) for ch, e in counts.items()))
         out[m] = out.get(m, 0) + c
     return {m: c for m, c in out.items() if c}

@@ -159,9 +159,9 @@ def reduce_y(num, F):
 
 
 # The curve.
-def curve(poly):
-    """(x, y, sigma, F) with F = sigma*poly = y^3 + a(x)*y^2 + b(x)*y + c(x), where c has
-    degree n >= 3 and no term has a higher degree in x."""
+def _monic_cubic(poly, min_deg, max_deg=None):
+    """(x, y, sigma, F) with F = sigma*poly = y^3 + a(x)*y^2 + b(x)*y + c(x),
+    where c has degree n in `[min_deg, max_deg]` and no term has higher degree in x."""
     vs = sorted({v for t in poly for v in t})
     if len(vs) != 2:
         return None
@@ -176,34 +176,22 @@ def curve(poly):
         if len(top) != 1 or top[0][0] != (0, 3) or abs(top[0][1]) != 1:
             continue
         n = max(i for i, _ in F)
-        if n < 4 or (n, 0) not in F:
+        if n < min_deg or (max_deg is not None and n > max_deg) or (n, 0) not in F:
             continue
         sigma = top[0][1]
         return xv, yv, sigma, {k: sigma * c for k, c in F.items()}
     return None
+
+
+def curve(poly):
+    """(x, y, sigma, F) with F = sigma*poly = y^3 + a(x)*y^2 + b(x)*y + c(x), where c has
+    degree n >= 4 and no term has a higher degree in x."""
+    return _monic_cubic(poly, 4)
 
 
 def cubic_curve(poly):
     """(x, y, sigma, F) with F = sigma*poly = y^3 + a(x)*y^2 + b(x)*y + c(x), degree n == 3 in x."""
-    vs = sorted({v for t in poly for v in t})
-    if len(vs) != 2:
-        return None
-    for yv in vs:
-        xv = vs[1] if yv == vs[0] else vs[0]
-        F = {}
-        for t, c in poly.items():
-            k = (t.count(xv), t.count(yv))
-            F[k] = F.get(k, 0) + c
-        F = {k: c for k, c in F.items() if c}
-        top = [(k, c) for k, c in F.items() if k[1] >= 3]
-        if len(top) != 1 or top[0][0] != (0, 3) or abs(top[0][1]) != 1:
-            continue
-        n = max(i for i, _ in F)
-        if n != 3 or (n, 0) not in F:
-            continue
-        sigma = top[0][1]
-        return xv, yv, sigma, {k: sigma * c for k, c in F.items()}
-    return None
+    return _monic_cubic(poly, 3, 3)
 
 
 def quad_curve(poly):
