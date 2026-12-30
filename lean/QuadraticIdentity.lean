@@ -240,84 +240,397 @@ theorem eval_mod (m : ℤ) (xs : List ℤ) : ∀ f : Form ℤ, eval f xs ≡ eva
   | .neg a => (eval_mod m xs a).neg
   | .pow a n => (eval_mod m xs a).pow n
 
-/-- At every residue point that solves f modulo m, d lies in rs. Direct evaluation keeps
-    the kernel's work to one number per node. -/
+/-- Compiled pure-`ℕ` polynomial AST modulo `m`: inner kernel loops execute exclusively
+    Lean 4 C++ GMP `Nat` primitives (`Nat.add`, `Nat.mul`, `Nat.pow`, `Nat.mod`, `Nat.beq`)
+    instead of unfolding `Int` sign-dispatch definitions at every residue grid point. -/
+inductive NatForm where
+  | var0
+  | var1
+  | varGe2 (i : ℕ)
+  | lit (n : ℕ)
+  | add (a b : NatForm)
+  | mul (a b : NatForm)
+  | pow (a : NatForm) (n : ℕ)
+
+/-- Negate a `NatForm` modulo `m`, folding constants directly without an extra multiply. -/
+def negNat (m : ℕ) : NatForm → NatForm
+  | .lit c => .lit ((m - c % m) % m)
+  | nf => .mul (.lit ((m - 1) % m)) nf
+
+/-- Compile `Form ℤ` into a `NatForm` modulo `m` ONCE outside any residue scan loop. -/
+def compileNat (m : ℕ) : Form ℤ → NatForm
+  | .var 0 => .var0
+  | .var 1 => .var1
+  | .var (i + 2) => .varGe2 i
+  | .atom c | .lit c => .lit (c % (m : ℤ)).toNat
+  | .add a b => .add (compileNat m a) (compileNat m b)
+  | .sub a b => .add (compileNat m a) (negNat m (compileNat m b))
+  | .mul a b => .mul (compileNat m a) (compileNat m b)
+  | .neg a => negNat m (compileNat m a)
+  | .pow a n => .pow (compileNat m a) n
+
+def evalNat (xs : List ℕ) : NatForm → ℕ
+  | .var0 => xs[0]?.getD 0
+  | .var1 => xs[1]?.getD 0
+  | .varGe2 i => xs[i + 2]?.getD 0
+  | .lit c => c
+  | .add a b => evalNat xs a + evalNat xs b
+  | .mul a b => evalNat xs a * evalNat xs b
+  | .pow a n => evalNat xs a ^ n
+
+def evalNat1 (x : ℕ) : NatForm → ℕ
+  | .var0 => x
+  | .var1 => 0
+  | .varGe2 _ => 0
+  | .lit c => c
+  | .add a b => evalNat1 x a + evalNat1 x b
+  | .mul a b => evalNat1 x a * evalNat1 x b
+  | .pow a n => evalNat1 x a ^ n
+
+def evalNat2 (x y : ℕ) : NatForm → ℕ
+  | .var0 => x
+  | .var1 => y
+  | .varGe2 _ => 0
+  | .lit c => c
+  | .add a b => evalNat2 x y a + evalNat2 x y b
+  | .mul a b => evalNat2 x y a * evalNat2 x y b
+  | .pow a n => evalNat2 x y a ^ n
+
+theorem evalNat1_eq (x : ℕ) : ∀ nf : NatForm, evalNat1 x nf = evalNat [x] nf
+  | .var0 | .var1 | .varGe2 _ | .lit _ => rfl
+  | .add a b => by simp only [evalNat1, evalNat, evalNat1_eq x a, evalNat1_eq x b]
+  | .mul a b => by simp only [evalNat1, evalNat, evalNat1_eq x a, evalNat1_eq x b]
+  | .pow a _ => by simp only [evalNat1, evalNat, evalNat1_eq x a]
+
+theorem evalNat2_eq (x y : ℕ) : ∀ nf : NatForm, evalNat2 x y nf = evalNat [x, y] nf
+  | .var0 | .var1 | .varGe2 _ | .lit _ => rfl
+  | .add a b => by simp only [evalNat2, evalNat, evalNat2_eq x y a, evalNat2_eq x y b]
+  | .mul a b => by simp only [evalNat2, evalNat, evalNat2_eq x y a, evalNat2_eq x y b]
+  | .pow a _ => by simp only [evalNat2, evalNat, evalNat2_eq x y a]
+
+private theorem mod_toNat_modEq {m : ℕ} (pos : 0 < m) (c : ℤ) :
+    (((c % (m : ℤ)).toNat : ℕ) : ℤ) ≡ c [ZMOD (m : ℤ)] := by
+  have hm : (0 : ℤ) < m := by omega
+  rw [Int.toNat_of_nonneg (Int.emod_nonneg c hm.ne')]
+  exact Int.mod_modEq c (m : ℤ)
+
+private theorem pred_modEq_neg_one {m : ℕ} (pos : 0 < m) :
+    ((((m - 1) % m : ℕ) : ℤ)) ≡ (-1 : ℤ) [ZMOD (m : ℤ)] := by
+  have hm : (0 : ℤ) < m := by omega
+  rw [Int.ModEq, Int.natCast_emod]
+  have h1 : (((m - 1 : ℕ) : ℤ)) = (m : ℤ) - 1 := by omega
+  rw [h1]
+  have : ((m : ℤ) - 1) % (m : ℤ) = (-1 : ℤ) % (m : ℤ) := by
+    rw [show (m : ℤ) - 1 = (-1 : ℤ) + (m : ℤ) by ring, Int.add_emod_right]
+  rw [Int.emod_emod, this]
+
+private theorem evalNat_negNat_modEq {m : ℕ} (pos : 0 < m) (xs : List ℕ) (nf : NatForm) :
+    ((evalNat xs (negNat m nf) : ℕ) : ℤ) ≡ -(evalNat xs nf : ℤ) [ZMOD (m : ℤ)] := by
+  cases nf with
+  | lit c =>
+    simp only [negNat, evalNat]
+    have hlt : c % m < m := Nat.mod_lt c pos
+    have hle : c % m ≤ m := hlt.le
+    rw [Int.ModEq, Int.natCast_emod, Nat.cast_sub hle, Int.natCast_emod]
+    have h1 : ((m : ℤ) - (c : ℤ) % (m : ℤ)) % (m : ℤ) = (-(c : ℤ)) % (m : ℤ) := by
+      have hsub : (m : ℤ) - (c : ℤ) % (m : ℤ) ≡ -(c : ℤ) [ZMOD (m : ℤ)] := by
+        have hcm : ((c : ℤ) % (m : ℤ)) ≡ (c : ℤ) [ZMOD (m : ℤ)] := Int.mod_modEq _ _
+        simpa using (Int.modEq_zero_iff_dvd.mpr (dvd_refl (m : ℤ))).sub hcm
+      exact hsub.eq
+    rw [Int.emod_emod, h1]
+  | _ =>
+    change (((((m - 1) % m) * evalNat xs _ : ℕ) : ℤ)) ≡ -(evalNat xs _ : ℤ) [ZMOD (m : ℤ)]
+    rw [Nat.cast_mul]
+    simpa using (pred_modEq_neg_one pos).mul (Int.ModEq.refl _)
+
+theorem evalNat_modEq {m : ℕ} (pos : 0 < m) (zs : List ℤ) :
+    ∀ f : Form ℤ,
+      ((evalNat (zs.map fun z => (z % (m : ℤ)).toNat) (compileNat m f) : ℕ) : ℤ) ≡
+        eval f zs [ZMOD (m : ℤ)]
+  | .atom c | .lit c => mod_toNat_modEq pos c
+  | .var 0 => by
+    simp only [compileNat, evalNat, eval, List.getElem?_map]
+    rcases zs[0]? with _ | z
+    · exact Int.ModEq.refl 0
+    · simpa using mod_toNat_modEq pos z
+  | .var 1 => by
+    simp only [compileNat, evalNat, eval, List.getElem?_map]
+    rcases zs[1]? with _ | z
+    · exact Int.ModEq.refl 0
+    · simpa using mod_toNat_modEq pos z
+  | .var (i + 2) => by
+    simp only [compileNat, evalNat, eval, List.getElem?_map]
+    rcases zs[i + 2]? with _ | z
+    · exact Int.ModEq.refl 0
+    · simpa using mod_toNat_modEq pos z
+  | .add a b => by
+    simp only [compileNat, evalNat, eval, Nat.cast_add]
+    exact (evalNat_modEq pos zs a).add (evalNat_modEq pos zs b)
+  | .sub a b => by
+    simp only [compileNat, evalNat, eval, Nat.cast_add]
+    have hb := (evalNat_negNat_modEq pos (zs.map fun z => (z % (m : ℤ)).toNat) (compileNat m b)).trans
+      (evalNat_modEq pos zs b).neg
+    simpa [sub_eq_add_neg] using (evalNat_modEq pos zs a).add hb
+  | .mul a b => by
+    simp only [compileNat, evalNat, eval, Nat.cast_mul]
+    exact (evalNat_modEq pos zs a).mul (evalNat_modEq pos zs b)
+  | .neg a => by
+    simp only [compileNat, eval]
+    exact (evalNat_negNat_modEq pos (zs.map fun z => (z % (m : ℤ)).toNat) (compileNat m a)).trans
+      (evalNat_modEq pos zs a).neg
+  | .pow a n => by
+    simp only [compileNat, evalNat, eval, Nat.cast_pow]
+    exact (evalNat_modEq pos zs a).pow n
+
+theorem evalNat_mod {m : ℕ} (pos : 0 < m) (zs : List ℤ) (f : Form ℤ) :
+    ((evalNat (zs.map fun z => (z % (m : ℤ)).toNat) (compileNat m f) % m : ℕ) : ℤ) =
+      eval f zs % (m : ℤ) := by
+  rw [Int.natCast_emod]
+  exact (evalNat_modEq pos zs f).eq
+
+theorem evalNat1_mod {m : ℕ} (pos : 0 < m) (x : ℤ) (f : Form ℤ) :
+    ((evalNat1 (x % (m : ℤ)).toNat (compileNat m f) % m : ℕ) : ℤ) = eval f [x] % (m : ℤ) := by
+  rw [evalNat1_eq]
+  simpa using evalNat_mod pos [x] f
+
+theorem evalNat2_mod {m : ℕ} (pos : 0 < m) (x y : ℤ) (f : Form ℤ) :
+    ((evalNat2 (x % (m : ℤ)).toNat (y % (m : ℤ)).toNat (compileNat m f) % m : ℕ) : ℤ) =
+      eval f [x, y] % (m : ℤ) := by
+  rw [evalNat2_eq]
+  simpa using evalNat_mod pos [x, y] f
+
+/-- Zero-allocation structural countdown over `0, 1, ..., k - 1` in pure `ℕ`. -/
+def allNat (P : ℕ → Bool) : ℕ → Bool
+  | 0 => true
+  | k + 1 => P k && allNat P k
+
+theorem allNat_spec {P : ℕ → Bool} : ∀ {k : ℕ}, allNat P k = true → ∀ r : ℕ, r < k → P r = true
+  | 0, _, _, hr => absurd hr (Nat.not_lt_zero _)
+  | k + 1, h, r, hr => by
+    simp only [allNat, Bool.and_eq_true] at h
+    rcases Nat.lt_succ_iff_lt_or_eq.mp hr with hlt | rfl
+    · exact allNat_spec h.2 r hlt
+    · exact h.1
+
+theorem allNat_mod {m : ℕ} (pos : 0 < m) {P : ℕ → Bool} (h : allNat P m = true) (x : ℤ) :
+    P (x % (m : ℤ)).toNat = true := by
+  have hm : (0 : ℤ) < m := by omega
+  have hlt : (x % (m : ℤ)).toNat < m := by
+    have := Int.emod_lt_of_pos x hm
+    omega
+  exact allNat_spec h _ hlt
+
+/-- Pure `ℕ` list membership using native `Nat.beq`. -/
+def memNat (v : ℕ) : List ℕ → Bool
+  | [] => false
+  | a :: t => (v == a) || memNat v t
+
+theorem memNat_iff (v : ℕ) : ∀ l : List ℕ, memNat v l = true ↔ v ∈ l
+  | [] => by simp [memNat]
+  | a :: t => by simp [memNat, memNat_iff v t]
+
+/-- Pre-compile canonical nonnegative residue list `rs : List ℤ` to `List ℕ` outside loops. -/
+def natRes (m : ℕ) (rs : List ℤ) : List ℕ :=
+  rs.filterMap fun r => if 0 ≤ r ∧ r < (m : ℤ) then some r.toNat else none
+
+theorem mem_of_memNat_natRes {m v : ℕ} {rs : List ℤ} (h : memNat v (natRes m rs) = true) :
+    (v : ℤ) ∈ rs := by
+  have hv := (memNat_iff v (natRes m rs)).mp h
+  obtain ⟨r, hr, hsome⟩ := List.mem_filterMap.mp hv
+  split_ifs at hsome with hbound
+  injection hsome with heq
+  rw [← heq, Int.toNat_of_nonneg hbound.1]
+  exact hr
+
+/-- At every residue point that solves f modulo m, d lies in rs. Pre-compiles `f, d, rs`
+    once to pure `ℕ` and runs zero-allocation `allNat` loops. -/
+def scanAux (m : ℕ) (cf cd : NatForm) (rsn : List ℕ) : ℕ → List ℕ → Bool
+  | 0, xs => evalNat xs cf % m != 0 || memNat (evalNat xs cd % m) rsn
+  | n + 1, xs => allNat (fun r => scanAux m cf cd rsn n (xs ++ [r])) m
+
 def scan (m : ℕ) (f d : Form ℤ) (rs : List ℤ) : ℕ → List ℤ → Bool
-  | 0, xs => eval f xs % m != 0 || decide (eval d xs % m ∈ rs)
-  | n+1, xs => (residues m).all fun r => scan m f d rs n (xs ++ [r])
+  | 2, [] =>
+    let cf := compileNat m f
+    let cd := compileNat m d
+    let rsn := natRes m rs
+    allNat (fun x => allNat (fun y =>
+      evalNat2 x y cf % m != 0 || memNat (evalNat2 x y cd % m) rsn) m) m
+  | n, xs =>
+    let cf := compileNat m f
+    let cd := compileNat m d
+    let rsn := natRes m rs
+    scanAux m cf cd rsn n (xs.map fun z => (z % (m : ℤ)).toNat)
 
 theorem restrict (m : ℕ) (f d : Form ℤ) (rs xs : List ℤ) (pos : 0 < m)
     (cert : scan m f d rs xs.length [] = true) (h : eval f xs = 0) :
     eval d xs % (m : ℤ) ∈ rs := by
-  have specialize (ys zs : List ℤ) (ok : scan m f d rs ys.length zs = true) :
-      scan m f d rs 0 (zs ++ ys.map (· % (m : ℤ))) = true := by
-    induction ys generalizing zs with
-    | nil => simpa using ok
-    | cons y ys ih =>
-      rw [List.length_cons, scan] at ok
-      simpa only [List.map_cons, List.append_assoc, List.singleton_append]
-        using ih _ (List.all_eq_true.mp ok _ (memResidues m pos y))
-  have ok := specialize xs [] cert
-  rw [List.nil_append, scan] at ok
-  have hf := (eval_mod (m : ℤ) xs f).eq
-  rw [h] at hf
-  simp only [Bool.or_eq_true, bne_iff_ne, ne_eq, decide_eq_true_eq] at ok
-  rcases ok with ok | ok
-  · exact absurd (by simpa using hf.symm) ok
-  · rw [(eval_mod (m : ℤ) xs d).eq]; exact ok
+  have hz : eval f xs % (m : ℤ) = 0 := by rw [h, Int.zero_emod]
+  cases xs with
+  | nil =>
+    simp only [List.length_nil, scan, scanAux, List.map_nil, Bool.or_eq_true, bne_iff_ne, ne_eq] at cert
+    rcases cert with ok | ok
+    · have := evalNat_mod pos [] f
+      rw [hz] at this
+      exact absurd (by exact_mod_cast this) ok
+    · rw [← evalNat_mod pos [] d]
+      exact mem_of_memNat_natRes ok
+  | cons x0 t1 =>
+    cases t1 with
+    | nil =>
+      simp only [List.length_cons, List.length_nil, scan, scanAux, List.map_nil] at cert
+      have c0 := allNat_mod pos cert x0
+      simp only [List.nil_append, Bool.or_eq_true, bne_iff_ne, ne_eq] at c0
+      rcases c0 with ok | ok
+      · have := evalNat_mod pos [x0] f
+        rw [hz] at this
+        exact absurd (by exact_mod_cast this) ok
+      · rw [← evalNat_mod pos [x0] d]
+        exact mem_of_memNat_natRes ok
+    | cons x1 t2 =>
+      cases t2 with
+      | nil =>
+        simp only [List.length_cons, List.length_nil, scan] at cert
+        have c0 := allNat_mod pos (allNat_mod pos cert x0) x1
+        simp only [Bool.or_eq_true, bne_iff_ne, ne_eq] at c0
+        rcases c0 with ok | ok
+        · have := evalNat2_mod pos x0 x1 f
+          rw [hz] at this
+          exact absurd (by exact_mod_cast this) ok
+        · rw [← evalNat2_mod pos x0 x1 d]
+          exact mem_of_memNat_natRes ok
+      | cons x2 t3 =>
+        let xs' := x0 :: x1 :: x2 :: t3
+        have cert' : scanAux m (compileNat m f) (compileNat m d) (natRes m rs) xs'.length [] = true := cert
+        have specialize (ys : List ℤ) (zs : List ℕ)
+            (ok : scanAux m (compileNat m f) (compileNat m d) (natRes m rs) ys.length zs = true) :
+            scanAux m (compileNat m f) (compileNat m d) (natRes m rs) 0
+              (zs ++ ys.map fun z => (z % (m : ℤ)).toNat) = true := by
+          induction ys generalizing zs with
+          | nil => simpa using ok
+          | cons y ys ih =>
+            rw [List.length_cons, scanAux] at ok
+            simpa only [List.map_cons, List.append_assoc, List.singleton_append]
+              using ih _ (allNat_mod pos ok y)
+        have ok := specialize xs' [] cert'
+        simp only [List.nil_append, scanAux, Bool.or_eq_true, bne_iff_ne, ne_eq] at ok
+        rcases ok with ok | ok
+        · have := evalNat_mod pos xs' f
+          rw [hz] at this
+          exact absurd (by exact_mod_cast this) ok
+        · rw [← evalNat_mod pos xs' d]
+          exact mem_of_memNat_natRes ok
 
 /-- At every residue point that solves f modulo m, d lies in rs or e lies in ts. -/
+def scanOrAux (m : ℕ) (cf cd ce : NatForm) (rsn tsn : List ℕ) : ℕ → List ℕ → Bool
+  | 0, xs => evalNat xs cf % m != 0 || memNat (evalNat xs cd % m) rsn || memNat (evalNat xs ce % m) tsn
+  | n + 1, xs => allNat (fun r => scanOrAux m cf cd ce rsn tsn n (xs ++ [r])) m
+
 def scanOr (m : ℕ) (f d e : Form ℤ) (rs ts : List ℤ) : ℕ → List ℤ → Bool
-  | 0, xs => eval f xs % m != 0 || decide (eval d xs % m ∈ rs) || decide (eval e xs % m ∈ ts)
-  | n+1, xs => (residues m).all fun r => scanOr m f d e rs ts n (xs ++ [r])
+  | 2, [] =>
+    let cf := compileNat m f
+    let cd := compileNat m d
+    let ce := compileNat m e
+    let rsn := natRes m rs
+    let tsn := natRes m ts
+    allNat (fun x => allNat (fun y =>
+      evalNat2 x y cf % m != 0 || memNat (evalNat2 x y cd % m) rsn ||
+        memNat (evalNat2 x y ce % m) tsn) m) m
+  | n, xs =>
+    let cf := compileNat m f
+    let cd := compileNat m d
+    let ce := compileNat m e
+    let rsn := natRes m rs
+    let tsn := natRes m ts
+    scanOrAux m cf cd ce rsn tsn n (xs.map fun z => (z % (m : ℤ)).toNat)
 
 /-- Two identities that each settle part of the residue classes: every solution falls in
     the part of one of them. -/
 theorem restrict_or (m : ℕ) (f d e : Form ℤ) (rs ts xs : List ℤ) (pos : 0 < m)
     (cert : scanOr m f d e rs ts xs.length [] = true) (h : eval f xs = 0) :
     eval d xs % (m : ℤ) ∈ rs ∨ eval e xs % (m : ℤ) ∈ ts := by
-  have specialize (ys zs : List ℤ) (ok : scanOr m f d e rs ts ys.length zs = true) :
-      scanOr m f d e rs ts 0 (zs ++ ys.map (· % (m : ℤ))) = true := by
-    induction ys generalizing zs with
-    | nil => simpa using ok
-    | cons y ys ih =>
-      rw [List.length_cons, scanOr] at ok
-      simpa only [List.map_cons, List.append_assoc, List.singleton_append]
-        using ih _ (List.all_eq_true.mp ok _ (memResidues m pos y))
-  have ok := specialize xs [] cert
-  rw [List.nil_append, scanOr] at ok
-  have hf := (eval_mod (m : ℤ) xs f).eq
-  rw [h] at hf
-  simp only [Bool.or_eq_true, bne_iff_ne, ne_eq, decide_eq_true_eq] at ok
-  rcases ok with (ok | ok) | ok
-  · exact absurd (by simpa using hf.symm) ok
-  · exact Or.inl (by rw [(eval_mod (m : ℤ) xs d).eq]; exact ok)
-  · exact Or.inr (by rw [(eval_mod (m : ℤ) xs e).eq]; exact ok)
+  have hz : eval f xs % (m : ℤ) = 0 := by rw [h, Int.zero_emod]
+  cases xs with
+  | nil =>
+    simp only [List.length_nil, scanOr, scanOrAux, List.map_nil, Bool.or_eq_true, bne_iff_ne, ne_eq] at cert
+    rcases cert with (ok | ok) | ok
+    · have := evalNat_mod pos [] f; rw [hz] at this; exact absurd (by exact_mod_cast this) ok
+    · exact Or.inl (by rw [← evalNat_mod pos [] d]; exact mem_of_memNat_natRes ok)
+    · exact Or.inr (by rw [← evalNat_mod pos [] e]; exact mem_of_memNat_natRes ok)
+  | cons x0 t1 =>
+    cases t1 with
+    | nil =>
+      simp only [List.length_cons, List.length_nil, scanOr, scanOrAux, List.map_nil] at cert
+      have c0 := allNat_mod pos cert x0
+      simp only [List.nil_append, Bool.or_eq_true, bne_iff_ne, ne_eq] at c0
+      rcases c0 with (ok | ok) | ok
+      · have := evalNat_mod pos [x0] f; rw [hz] at this; exact absurd (by exact_mod_cast this) ok
+      · exact Or.inl (by rw [← evalNat_mod pos [x0] d]; exact mem_of_memNat_natRes ok)
+      · exact Or.inr (by rw [← evalNat_mod pos [x0] e]; exact mem_of_memNat_natRes ok)
+    | cons x1 t2 =>
+      cases t2 with
+      | nil =>
+        simp only [List.length_cons, List.length_nil, scanOr] at cert
+        have c0 := allNat_mod pos (allNat_mod pos cert x0) x1
+        simp only [Bool.or_eq_true, bne_iff_ne, ne_eq] at c0
+        rcases c0 with (ok | ok) | ok
+        · have := evalNat2_mod pos x0 x1 f; rw [hz] at this; exact absurd (by exact_mod_cast this) ok
+        · exact Or.inl (by rw [← evalNat2_mod pos x0 x1 d]; exact mem_of_memNat_natRes ok)
+        · exact Or.inr (by rw [← evalNat2_mod pos x0 x1 e]; exact mem_of_memNat_natRes ok)
+      | cons x2 t3 =>
+        let xs' := x0 :: x1 :: x2 :: t3
+        have cert' : scanOrAux m (compileNat m f) (compileNat m d) (compileNat m e)
+            (natRes m rs) (natRes m ts) xs'.length [] = true := cert
+        have specialize (ys : List ℤ) (zs : List ℕ)
+            (ok : scanOrAux m (compileNat m f) (compileNat m d) (compileNat m e)
+              (natRes m rs) (natRes m ts) ys.length zs = true) :
+            scanOrAux m (compileNat m f) (compileNat m d) (compileNat m e)
+              (natRes m rs) (natRes m ts) 0 (zs ++ ys.map fun z => (z % (m : ℤ)).toNat) = true := by
+          induction ys generalizing zs with
+          | nil => simpa using ok
+          | cons y ys ih =>
+            rw [List.length_cons, scanOrAux] at ok
+            simpa only [List.map_cons, List.append_assoc, List.singleton_append]
+              using ih _ (allNat_mod pos ok y)
+        have ok := specialize xs' [] cert'
+        simp only [List.nil_append, scanOrAux, Bool.or_eq_true, bne_iff_ne, ne_eq] at ok
+        rcases ok with (ok | ok) | ok
+        · have := evalNat_mod pos xs' f; rw [hz] at this; exact absurd (by exact_mod_cast this) ok
+        · exact Or.inl (by rw [← evalNat_mod pos xs' d]; exact mem_of_memNat_natRes ok)
+        · exact Or.inr (by rw [← evalNat_mod pos xs' e]; exact mem_of_memNat_natRes ok)
 
-/-- Modulo m, f vanishes at no point over x0. -/
+/-- Modulo m, f vanishes at no point over x0 (pure `ℕ` inner loop). -/
 def fibre (m : ℕ) (f : Form ℤ) (x0 : ℤ) : Bool :=
-  (residues m).all fun r => eval f [x0 % m, r] % m != 0
+  let cf := compileNat m f
+  let rx := (x0 % (m : ℤ)).toNat
+  allNat (fun r => evalNat2 rx r cf % m != 0) m
 
 /-- No integer point of f lies over x0. -/
 theorem off_fibre (m : ℕ) (f : Form ℤ) (x0 x y : ℤ) (pos : 0 < m) (cert : fibre m f x0 = true)
     (hx : x = x0) (h : eval f [x, y] = 0) : False := by
   rw [hx] at h
-  have hf := (eval_mod (m : ℤ) [x0, y] f).eq
-  rw [h] at hf
-  have c := List.all_eq_true.mp cert _ (memResidues m pos y)
-  simp only [List.map_cons, List.map_nil] at hf
+  have c := allNat_mod pos cert y
   simp only [bne_iff_ne, ne_eq] at c
-  exact c (by simpa using hf.symm)
+  have he := evalNat2_mod pos x0 y f
+  rw [h, Int.zero_emod] at he
+  exact c (by exact_mod_cast he)
 
 /-- Some listed form is nonzero modulo m at these residues. -/
 def clear (m : ℕ) (fs : List (Form ℤ)) (xs : List ℤ) : Bool :=
-  fs.any fun f => eval f xs % m != 0
+  fs.any fun f => eval f xs % (m : ℤ) != 0
+
+def clearNat1 (m : ℕ) (cfs : List NatForm) (x : ℕ) : Bool :=
+  cfs.any fun cf => evalNat1 x cf % m != 0
+
+def clearNat2 (m : ℕ) (cgs : List NatForm) (x y : ℕ) : Bool :=
+  cgs.any fun cg => evalNat2 x y cg % m != 0
 
 /-- First sweep the residues of the first variable against the forms in it alone,
-    then the second variable against the rest. -/
+    then the second variable against the rest. Pre-compiles all forms once to pure `ℕ`. -/
 def sweep (m : ℕ) (fs gs : List (Form ℤ)) : Bool :=
-  fs.all (within 1) && (residues m).all fun r =>
-    clear m fs [r] || (residues m).all fun r' => clear m gs [r, r']
+  let cfs := fs.map (compileNat m)
+  let cgs := gs.map (compileNat m)
+  fs.all (within 1) && allNat (fun r =>
+    clearNat1 m cfs r || allNat (fun r' => clearNat2 m cgs r r') m) m
 
 theorem cleared {m : ℕ} {fs : List (Form ℤ)} {xs : List ℤ}
     (c : clear m fs (xs.map (· % (m : ℤ))) = true) (h : ∀ f ∈ fs, (m : ℤ) ∣ eval f xs) : False := by
@@ -331,16 +644,30 @@ theorem cleared {m : ℕ} {fs : List (Form ℤ)} {xs : List ℤ}
 theorem exclude (m : ℕ) (f : Form ℤ) (fs gs : List (Form ℤ)) (x y : ℤ) (pos : 0 < m)
     (cert : sweep m fs (f :: gs) = true) (eq : eval f [x, y] = 0)
     (hf : AllDvd (m : ℤ) [x, y] fs) (hg : AllDvd (m : ℤ) [x, y] gs) : False := by
-  simp only [sweep, Bool.and_eq_true, List.all_eq_true] at cert
+  simp only [sweep, Bool.and_eq_true] at cert
   obtain ⟨below, rows⟩ := cert
-  rcases Bool.or_eq_true_iff.mp (rows _ (memResidues m pos x)) with c | c
-  · refine cleared (xs := [x]) (by simpa using c) fun g hg' => ?_
-    have := allDvd_mem hf g hg'
-    rwa [eval_take 1 [x, y] g (below g hg')] at this
-  · refine cleared (xs := [x, y]) (by simpa using List.all_eq_true.mp c _ (memResidues m pos y))
-      fun g hg' => ?_
-    rcases List.mem_cons.mp hg' with rfl | hg'
-    · rw [eq]; exact dvd_zero _
-    · exact allDvd_mem hg g hg'
+  have below' := List.all_eq_true.mp below
+  have row := allNat_mod pos rows x
+  rcases Bool.or_eq_true_iff.mp row with c | c
+  · obtain ⟨cf, hcf, hz⟩ := List.any_eq_true.mp c
+    obtain ⟨g, hg', rfl⟩ := List.mem_map.mp hcf
+    have hd := allDvd_mem hf g hg'
+    rw [eval_take 1 [x, y] g (below' g hg')] at hd
+    simp only [List.take_succ_cons, List.take_zero] at hd
+    have he := evalNat1_mod pos x g
+    rw [Int.emod_eq_zero_of_dvd hd] at he
+    simp only [bne_iff_ne, ne_eq] at hz
+    exact hz (by exact_mod_cast he)
+  · have row2 := allNat_mod pos c y
+    obtain ⟨cg, hcg, hz⟩ := List.any_eq_true.mp row2
+    obtain ⟨g, hg', rfl⟩ := List.mem_map.mp hcg
+    have hd : (m : ℤ) ∣ eval g [x, y] := by
+      rcases List.mem_cons.mp hg' with rfl | hg'
+      · rw [eq]; exact dvd_zero _
+      · exact allDvd_mem hg g hg'
+    have he := evalNat2_mod pos x y g
+    rw [Int.emod_eq_zero_of_dvd hd] at he
+    simp only [bne_iff_ne, ne_eq] at hz
+    exact hz (by exact_mod_cast he)
 
 end Adynatos.QuadraticIdentity

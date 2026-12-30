@@ -60,7 +60,7 @@ Performance never overrides soundness. Every optimization must preserve Adynatos
   - R. M. Haralick & G. L. Elliott (1980), *"Increasing Tree Search Efficiency for Constraint Satisfaction Problems"*, Artificial Intelligence 14(3):263–313 — forward checking and fail-first (minimum remaining values) variable ordering.
 - **Anti-patterns vs. required patterns:**
   - *Avoid:* Running 441,992 identity candidates on a curve with a trivial point `(0, 3)`, exploring 48 AND/OR nodes on a satisfiable control, or rescanning the entire SAT clause DB on every CDCL conflict ($O(\text{conflicts} \cdot |db|)$).
-  - *Require:* Guard every expensive engine with a `< 0.1 ms` witness screen (`_has_small_cubic_point` / `_has_small_quad_point` in `quadratic_identity.py` — **skipped on `Given` sublattice wrappers!** — `_has_small_quartic_sol` in `descent2.py`, `poly.has_small_witness` in `algebraic_cert.discover` and every DFS node of `compose.solve_context`); order split variables fail-first; record 1-UIP RUP hints directly from the CDCL conflict graph in $O(\text{width})$ time (`engine/lrat.py`).
+  - *Require:* Guard every expensive engine with a `< 0.1 ms` witness screen (`_has_small_cubic_point` / `_has_small_quad_point` in `quadratic_identity.py` — **skipped on `Given` sublattice wrappers!** — `_has_small_quartic_sol` in `descent2.py`, `poly.has_small_witness` in `algebraic_cert.discover` and every DFS node of `andor.solve_context`, and complete-parse `all_read` witness short-circuiting in `theorems.py` before invoking `#probe`); order split variables fail-first; record 1-UIP RUP hints directly from the CDCL conflict graph in $O(\text{width})$ time (`engine/sat_cdcl.py`).
 
 ---
 
@@ -74,7 +74,7 @@ Performance never overrides soundness. Every optimization must preserve Adynatos
   - G. T. Cargo & O. Shisha (1966), *"The Bernstein Form of a Polynomial"*, J. Res. NBS 70B:79–81.
 - **Anti-patterns vs. required patterns:**
   - *Avoid:* Emitting hundreds of lines of per-clause `by_cases ... <;> simp_all`, wide `interval_cases` splits, repeated `ZMod` lifting boilerplate, or `List` linear scans / `WellFounded.fix` inside `decide +kernel` checkers (note: in Lean 4's kernel WHNF reducer, `Array` reduces via `List`).
-  - *Require:* Structurally recursive binary radix tries (`Adynatos.Lrat.Trie`) for $O(\log n)$ kernel-reduced lookup without `Acc.rec` overhead; linear-arity Boyer–Moore checkers (`Lrat.evalClause_pos_eq`, `evalClause_amo`, `evalClause_neg_1/2/3/cons`; `Descent2.not_pow4_dvd_of_check`, `powListProd`/`eq_of_powListProd`, `prim_mod_of_odd_cop`, coprimality helpers; `AlgebraicCert.cg_nonneg_q`, `divisors_of_mul_eq`; `QuarticReciprocity.mod8_lift`, `Reciprocity.mod9_mod2_lift`).
+  - *Require:* Structurally recursive binary radix tries (`Adynatos.Lrat.Trie`) for $O(\log n)$ kernel-reduced lookup without `Acc.rec` overhead; pre-compiled pure-`ℕ` polynomial ASTs (`NatForm` + `compileNat` + `evalNat1`/`evalNat2`), zero-allocation `allNat` countdown loops, pure-`ℕ` binary `powMod` + `splitNat`, and boolean XOR Hilbert symbols in `QuadraticIdentity.lean` and `LinkedIdentity.lean` (in Lean 4's C++ kernel, `Nat` arithmetic hits native GMP primitives whereas `Int` unfolds sign-dispatch definitions at every node); linear-arity Boyer–Moore checkers (`Lrat.evalClause_pos_eq`, `evalClause_amo`, `evalClause_neg_1/2/3/cons`; `Descent2.not_pow4_dvd_of_check`, `powListProd`/`eq_of_powListProd`, `prim_mod_of_odd_cop`, coprimality helpers; `AlgebraicCert.cg_nonneg_q`, `divisors_of_mul_eq`; `QuarticReciprocity.mod8_lift`, `Reciprocity.mod9_mod2_lift`).
 
 ---
 
@@ -112,7 +112,7 @@ Performance never overrides soundness. Every optimization must preserve Adynatos
 
 - **Classical foundation:**
   - G. Nelson & D. C. Oppen (1979), *"Simplification by Cooperating Decision Procedures"*, ACM TOPLAS 1(2):245–257 — separating directed theory steps from global search.
-- **Hard syntactic rules (enforced automatically by `tests/test_performance_rubric.py`):**
+- **Hard syntactic rules (enforced automatically by `tests/test_performance_doctrine.py`):**
   1. **Zero `simp_all`** in any emitted proof.
   2. **Zero bare `simp`**, **zero unconstrained `linarith` or `nlinarith`** — always write `simp only [...]`, `linarith only [...]`, `nlinarith only [...]`.
   3. **Zero `interval_cases`** over wide numeric ranges — use reflected `decide +kernel` checkers (`divisors_of_mul_eq`, `not_pow4_dvd_of_check`).
@@ -139,15 +139,15 @@ Before merging any change to an engine, Lean module, or emitter:
 
 1. **Soundness:** `leanpipe.untrusted` returns `None` on every `lean/*.lean`; all live Lean + Nanoda tests pass with only `['propext', 'Classical.choice', 'Quot.sound']`.
 2. **Paired controls:** Every new proof method or rule has both positive cases and nearby solvable controls, and solvable controls reject in `< 100 ms` (target `< 1 ms`).
-3. **Proof size & tactic hygiene:** Emitted proofs have **0 `simp_all`**, **0 bare `linarith`/`nlinarith`**, **0 `interval_cases`**, and fit tight line/tactic budgets enforced in `tests/test_performance_rubric.py`.
+3. **Proof size & tactic hygiene:** Emitted proofs have **0 `simp_all`**, **0 bare `linarith`/`nlinarith`**, **0 `interval_cases`**, and fit tight line/tactic budgets enforced in `tests/test_performance_doctrine.py`.
 4. **Minimal imports:** Inspect every `import` line in touched `lean/*.lean` files and `theorems._steps_modules`; remove any transitive or unused import.
-5. **Automated gates:** Run `python3 -BS -m unittest -v tests.test_performance_rubric`, all affected live Lean + Nanoda test modules, `lake build`, and `lake env python3 -BS .github/scripts/replay_exports.py`.
+5. **Automated gates:** Run `python3 -BS -m unittest -v tests.test_performance_doctrine`, all affected live Lean + Nanoda test modules, `lake build`, and `lake env python3 -BS .github/scripts/replay_exports.py`.
 
 ---
 
 ## Quantitative Budgets & Measured Proof-of-Standard Benchmarks
 
-All budgets below are enforced continuously by [`tests/test_performance_rubric.py`](../tests/test_performance_rubric.py).
+All budgets below are enforced continuously by [`tests/test_performance_doctrine.py`](../tests/test_performance_doctrine.py).
 
 ### Local Search & Emitted Proof Compression
 
@@ -179,4 +179,4 @@ All budgets below are enforced continuously by [`tests/test_performance_rubric.p
 | `tests.test_root_obstruction` (6 tests) | 157 s | **127 s** | **−19%** |
 | `tests.test_pure_order` (4 tests) | 129 s | **108 s** | **−16%** |
 | `tests.test_compose` (18 tests) | 200 s | **180 s** | **−10%** *(faster than pre-PR#72's 187 s)* |
-| `tests.test_performance_rubric` (8 tests) | — | **0 s** | Automated doctrine gate |
+| `tests.test_performance_doctrine` | — | **0 s** | Automated doctrine gate |

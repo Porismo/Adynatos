@@ -235,16 +235,17 @@ def connected_components(vars_list, eqs, ineqs=(), diseqs=(), disjs=()):
     return comps
 
 
-def has_small_witness(vars_list, eqs, ineqs=(), diseqs=(), disjs=(), *, radius=3):
-    """Fast `< 0.1 ms` integer counterexample screen (Haralick-Elliott / DeMillo-Lipton).
+def has_small_witness(vars_list, eqs, ineqs=(), diseqs=(), disjs=(), *, nonzeros=(), radius=3):
+    """Fast `< 0.5 ms` integer counterexample screen (Haralick-Elliott / DeMillo-Lipton).
 
     Returns a concrete satisfying `{var: int}` dict if a small integer solution satisfies
-    ALL constraints (`eqs = 0`, `ineqs >= 0`, `diseqs != 0`, `disjs`), else None.
+    ALL constraints (`eqs = 0`, `ineqs >= 0`, `diseqs != 0`, `disjs`, `nonzeros`), else None.
     """
     if not vars_list:
         ok = (all(eval_at(e, {}) == 0 for e in eqs)
               and all(eval_at(g, {}) >= 0 for g in ineqs)
-              and all(eval_at(d, {}) != 0 for d in diseqs))
+              and all(eval_at(d, {}) != 0 for d in diseqs)
+              and all(any(eval_at(p, {}) != 0 for p in nz) for nz in nonzeros))
         return {} if ok else None
 
     def satisfies(env):
@@ -256,6 +257,9 @@ def has_small_witness(vars_list, eqs, ineqs=(), diseqs=(), disjs=(), *, radius=3
                 return False
         for d in diseqs:
             if eval_at(d, env) == 0:
+                return False
+        for nz in nonzeros:
+            if not any(eval_at(p, env) != 0 for p in nz):
                 return False
         for dj in disjs:
             if env[dj['var']] not in dj['values']:
@@ -282,13 +286,14 @@ def has_small_witness(vars_list, eqs, ineqs=(), diseqs=(), disjs=(), *, radius=3
                     hi_b[v] = min(hi_b[v], hi) if v in hi_b else hi
 
     # Build small per-variable candidate lists centered around valid bounds.
+    max_width = 2 * radius + 1
     cands = []
     for v in vars_list:
         if v in disj_map:
             vals = sorted(disj_map[v])
             if not vals:
                 return None
-            cands.append(vals[:7])
+            cands.append(vals[:max_width])
         else:
             lo = lo_b.get(v, -radius)
             hi = hi_b.get(v, radius)
@@ -299,18 +304,18 @@ def has_small_witness(vars_list, eqs, ineqs=(), diseqs=(), disjs=(), *, radius=3
             if span_hi > hi:
                 span_hi = hi
             # Prefer 0, 1, -1, 2, -2, ... inside `[span_lo, span_hi]`.
-            vals = sorted(range(span_lo, min(span_hi, span_lo + 6) + 1), key=lambda x: (abs(x), x))
+            vals = sorted(range(span_lo, min(span_hi, span_lo + 2 * radius) + 1), key=lambda x: (abs(x), x))
             if not vals:
                 vals = [lo]
             cands.append(vals)
 
-    # Full small grid when product <= 125 (e.g. <= 3 vars with 5 values each).
+    # Full small grid when product <= 343 (e.g. <= 3 vars with 7 values or 2 vars with 9 values).
     prod_sz = 1
     for cs in cands:
         prod_sz *= len(cs)
-        if prod_sz > 125:
+        if prod_sz > 343:
             break
-    if prod_sz <= 125:
+    if prod_sz <= 343:
         for tup in product(*cands):
             env = dict(zip(vars_list, tup))
             if satisfies(env):
@@ -337,7 +342,8 @@ def has_small_witness(vars_list, eqs, ineqs=(), diseqs=(), disjs=(), *, radius=3
                     cur[v] = val
                     pen = (sum(abs(eval_at(e, cur)) for e in eqs)
                            + sum(max(0, -eval_at(g, cur)) for g in ineqs)
-                           + sum(1 for d in diseqs if eval_at(d, cur) == 0))
+                           + sum(1 for d in diseqs if eval_at(d, cur) == 0)
+                           + sum(1 for nz in nonzeros if all(eval_at(p, cur) == 0 for p in nz)))
                     if pen == 0 and satisfies(cur):
                         return dict(cur)
                     if best_pen is None or pen < best_pen:
