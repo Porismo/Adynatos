@@ -21,6 +21,7 @@ import algebraic_cert
 import compose
 import descent2
 import leanpipe
+import linked_identity
 import lrat
 import poly
 import quadratic_identity as qi
@@ -74,6 +75,14 @@ class PerformanceRubricTests(unittest.TestCase):
         for mod in ('QuadraticIdentity', 'SumTwoSquares', 'QuadraticReciprocity'):
             self.assertNotIn(mod, cr_imp)
 
+        # The Hilbert symbol and its edge are stated for integers alone, so that module
+        # imports nothing of the engine. The linked step adds the identity module it reads
+        # the residues with.
+        hs_imp = imports_of('HilbertSymbol.lean')
+        self.assertEqual(re.findall(r'import\s+(?!Mathlib\.)\S+', hs_imp), [])
+        li_imp = imports_of('LinkedIdentity.lean')
+        self.assertEqual(re.findall(r'import\s+(\S+)', li_imp), ['HilbertSymbol', 'QuadraticIdentity'])
+
     def test_minimal_steps_modules_routing(self):
         # Pure quartic reciprocity must not pull in CubeSymbol/SplitNorm/QuadraticIdentity.
         q_seed = dict(method='reciprocity', plan=dict(kind='quartic'))
@@ -88,6 +97,11 @@ class PerformanceRubricTests(unittest.TestCase):
         self.assertIn('Reciprocity', c_mods)
         for extra in ('QuadraticIdentity', 'QuarticReciprocity'):
             self.assertNotIn(extra, c_mods)
+
+        # A linked pair routes the identity module and its own two, and no other library.
+        l_seed = dict(method='linked_identity', plan={})
+        l_mods, _, _ = theorems._steps_modules([l_seed])
+        self.assertEqual(l_mods, ['Jump', 'QuadraticIdentity', 'HilbertSymbol', 'LinkedIdentity'])
 
     def test_descent2_proof_size_and_hygiene(self):
         targets = [(7, 3), (1, 21), (7, 12), (13, 1), (3, 31)]
@@ -157,6 +171,31 @@ class PerformanceRubricTests(unittest.TestCase):
             _, proof = reciprocity.emit(p, 'ab', pl)
             self.assertNotIn('simp_all', proof)
             self.assertLessEqual(proof.count('\n') + 1, 22)
+
+    def test_linked_identity_proof_size_hygiene_and_control(self):
+        # x^4 + xy + y^3 + y^2 - 3 = 0 with its pair 2x - y + 1 and -5x - 2y + 8 given, so
+        # that nothing is searched here.
+        p = {'aaaa': 1, 'ab': 1, 'bbb': 1, 'bb': 1, '': -3}
+        xv, yv, sigma, F = linked_identity.curve(p)
+        plan = linked_identity.certificate(F, linked_identity.parts(F), (-1, [1, 2]), (-2, [8, -5]))
+        self.assertIsNotNone(plan)
+        _, proof = linked_identity.emit(p, 'ab', linked_identity.export(xv, yv, sigma, plan))
+        for token in ('simp_all', 'interval_cases', 'by_cases', 'native_decide'):
+            self.assertNotIn(token, proof)
+        self.assertFalse(_has_bare_linarith(proof))
+        self.assertNotRegex(proof, r'\bsimp\b(?!\s+only\b)')
+        # P4: one reflected scan for each of the places 2, 3, 7 and 37, read by the kernel.
+        self.assertEqual(len(plan['local']), 4)
+        self.assertEqual(proof.count('List.length_nil]; decide +kernel) eq'), 4)
+        self.assertLess(proof.count('\n') + 1, 80)
+        self.assertLess(proof.count('norm_num'), 30)
+
+        # P3: the control with the point (0, 0) is rejected before any search.
+        control = {term: c for term, c in p.items() if term}
+        tree = compose.tree(control, {'a': 0, 'b': 1})
+        t0 = time.perf_counter()
+        self.assertIsNone(linked_identity.discover([tree]))
+        self.assertLess(time.perf_counter() - t0, 0.1)
 
     def test_algebraic_cert_pruning_hygiene_and_block_sos(self):
         # Diamond ILP + 2 decoy GCD inequalities must drop both decoys and emit 0 bare `linarith`.
