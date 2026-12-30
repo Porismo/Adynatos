@@ -1,6 +1,7 @@
-"""Automated enforcement of the Adynatos Performance Rubric (docs/performance-rubric.md).
+"""Automated enforcement of the Adynatos Performance Doctrine (docs/performance-doctrine.md).
 
-Checks all eight rubric principles across both original and new engines:
+Checks Law 0 + all eight doctrine principles across both original and new engines,
+and verifies the doctrine document and root AGENTS.md mandate remain intact:
   P1. Full decomposition & factorization (Tarjan components, block SOS)
   P2. Canonical quotienting & symmetry collapse
   P3. Cheap-before-expensive witness screening (< 100 ms on solvable controls)
@@ -39,6 +40,13 @@ def _has_bare_linarith(proof_src):
 
 class PerformanceRubricTests(unittest.TestCase):
     def test_soundness_and_minimal_import_closure(self):
+        # Verify the Performance Doctrine doc and root AGENTS.md mandate exist and link cleanly.
+        doctrine = ROOT / 'docs' / 'performance-doctrine.md'
+        agents_md = ROOT / 'AGENTS.md'
+        self.assertTrue(doctrine.is_file(), 'missing docs/performance-doctrine.md')
+        self.assertTrue(agents_md.is_file(), 'missing AGENTS.md')
+        self.assertIn('docs/performance-doctrine.md', agents_md.read_text())
+
         # P8 + Hard Soundness: zero untrusted tokens in every Lean file.
         lean_files = sorted((ROOT / 'lean').glob('*.lean'))
         self.assertTrue(lean_files)

@@ -2,7 +2,7 @@
 
 The declaration format, search rules, outputs, limits and coverage. Run every command from the repository root.
 
-[README](../README.md) · [Documentation](README.md) · [Guide](guide.md) · [Reference](reference.md) · [Performance Rubric](performance-rubric.md)
+[README](../README.md) · [Documentation](README.md) · [Guide](guide.md) · [Reference](reference.md) · [Performance Doctrine](performance-doctrine.md)
 
 ## Problem manifests
 
@@ -273,7 +273,7 @@ The registry also lists methods of last resort, which run only for a claim that 
 
 - **Certified 2-descent ([`engine/descent2.py`](../engine/descent2.py), [`lean/Descent2.lean`](../lean/Descent2.lean)).** For homogeneous quartics $A(x^4 - y^4) = B z^4$ with $xyz \ne 0$, `strip_gcd` and `covering_decomp` split primitive solutions into fourth-power covering spaces $d_1^2 u^8 + d_2^2 v^8 = 2 d_3 w^4$, closing every branch via Fermat's right-triangle theorem (`close_flt4`), kernel-checked local obstructions (`close_local_mod`), Sophie Germain factorization (`close_sophie_germain`), or Pythagorean 2-descent (`pythagorean_split`, `close_pythagorean_local`, `close_pythagorean_mod16`). This settles 8 of 10 `quartic_*` benchmarks in `benchmarks/transfer100.json`.
 - **Cubic and quartic reciprocity ([`engine/reciprocity.py`](../engine/reciprocity.py), [`lean/Reciprocity.lean`](../lean/Reciprocity.lean), [`lean/QuarticReciprocity.lean`](../lean/QuarticReciprocity.lean)).** Extends `SplitNorm` / `CubeSymbol` to generalized cubic reciprocity for $d \in \{2, -2, 4, -4\}$ (`cubic_witness`) and proves Gauss's quartic reciprocity criterion for $2$ (`norm_of_fourth_two`: $p \equiv 1 \pmod 8$ and $t^4 = 2 \pmod p \implies p = a^2 + b^2$ with $a$ odd and $8 \mid b$) for $d \in \{2, 8\}$ (`quartic_witness`) in standalone `QuarticReciprocity.lean`.
-- **Performance standard ([Performance Rubric](performance-rubric.md)).** All engines follow the eight-principle rubric (full decomposition, canonical quotienting, cheap-before-expensive witness screening, Boyer–Moore reflected checkers, minimal core extraction, swell-controlled exact arithmetic, explicit-context tactic hygiene, and minimal dependency closure), enforced automatically by `tests/test_performance_rubric.py`.
+- **Performance doctrine ([Performance Doctrine](performance-doctrine.md)).** All engines and contributors follow the eight-principle doctrine (full decomposition, canonical quotienting, cheap-before-expensive witness screening, Boyer–Moore reflected checkers, minimal core extraction, swell-controlled exact arithmetic, explicit-context tactic hygiene, and minimal dependency closure), referenced in [`AGENTS.md`](../AGENTS.md) and enforced automatically by `tests/test_performance_rubric.py`.
 - **Extended quadratic identities ([`engine/quadratic_identity.py`](../engine/quadratic_identity.py), [`lean/QuadraticIdentity.lean`](../lean/QuadraticIdentity.lean)).** Supports degree-3 cubics ($n = 3$) and quadratic-in-$y$ curves $Ay^2 + B(x)y + C(x) = 0$ via $Z = 2Ay + B(x)$ sublattice pullback and `QuadraticIdentity.sum_pos`, settling `t73_r3c3` (taking Table 7.3 to 18/18) as well as `t75_r3c2`, `t75_r3c3`, and `t75_r4c1`.
 
 ## A square and a cube
