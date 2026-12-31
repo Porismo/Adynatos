@@ -92,6 +92,11 @@ class PerformanceDoctrineTests(unittest.TestCase):
         self.assertEqual(li_src.splitlines()[:2], ['import HilbertSymbol', 'import QuadraticIdentity'])
         self.assertNotIn('IntervalCases', imports_of('LinkedIdentity.lean'))
         self.assertNotIn('IntervalCases', imports_of('HilbertSymbol.lean'))
+        # The Hilbert symbol and its edge are stated for integers alone, so that module imports
+        # nothing of the engine, and the linked step imports no module beyond its two.
+        self.assertEqual(re.findall(r'import\s+(?!Mathlib\.)\S+', imports_of('HilbertSymbol.lean')), [])
+        self.assertEqual(re.findall(r'import\s+(\S+)', imports_of('LinkedIdentity.lean')),
+                         ['HilbertSymbol', 'QuadraticIdentity'])
 
     def test_minimal_steps_modules_routing(self):
         # Pure quartic reciprocity must not pull in CubeSymbol/SplitNorm/QuadraticIdentity.
@@ -107,6 +112,11 @@ class PerformanceDoctrineTests(unittest.TestCase):
         self.assertIn('Reciprocity', c_mods)
         for extra in ('QuadraticIdentity', 'QuarticReciprocity'):
             self.assertNotIn(extra, c_mods)
+
+        # A linked pair routes the identity module and its own two, and no other library.
+        l_seed = dict(method='linked_identity', plan={})
+        l_mods, _, _ = theorems._steps_modules([l_seed])
+        self.assertEqual(l_mods, ['Jump', 'QuadraticIdentity', 'HilbertSymbol', 'LinkedIdentity'])
 
     def test_descent2_proof_size_and_hygiene(self):
         targets = [(7, 3), (1, 21), (7, 12), (13, 1), (3, 31)]
@@ -177,7 +187,7 @@ class PerformanceDoctrineTests(unittest.TestCase):
             self.assertNotIn('simp_all', proof)
             self.assertLessEqual(proof.count('\n') + 1, 22)
 
-    def test_linked_identity_hygiene_and_control_latency(self):
+    def test_linked_identity_proof_size_hygiene_and_control_latency(self):
         curve_unsat = {'aaaa': 1, 'ab': 1, 'bbb': 1, 'bb': 1, '': -3}
         curve_ctrl = {'aaaa': 1, 'ab': 1, 'bbb': 1, 'bb': 1}
         t0 = time.perf_counter()
@@ -190,6 +200,15 @@ class PerformanceDoctrineTests(unittest.TestCase):
         self.assertNotIn('simp_all', proof)
         self.assertNotIn('interval_cases', proof)
         self.assertFalse(_has_bare_linarith(proof))
+        for token in ('by_cases', 'native_decide'):
+            self.assertNotIn(token, proof)
+        self.assertNotRegex(proof, r'\bsimp\b(?!\s+only\b)')
+        # P4: one reflected scan for each of the places 2, 3, 7 and 37, read by the kernel.
+        self.assertEqual([place[0] for place in seed['plan']['local']], [2, 3, 7, 37])
+        self.assertEqual(proof.count('List.length_nil]; decide +kernel) eq'), 4)
+        # Proof size: 75 lines and 26 `norm_num`.
+        self.assertLess(proof.count('\n') + 1, 80)
+        self.assertLess(proof.count('norm_num'), 30)
 
     def test_algebraic_cert_pruning_hygiene_and_block_sos(self):
         # Diamond ILP + 2 decoy GCD inequalities must drop both decoys and emit 0 bare `linarith`.
