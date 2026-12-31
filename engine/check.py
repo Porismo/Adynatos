@@ -1,9 +1,11 @@
 """Replay certificates. The candidate stream is untrusted and checked for completeness."""
+from collections import Counter
 from math import gcd,isqrt,comb,prod
 from pathlib import Path
 from itertools import product
 import sys
 import json
+import curve_forms
 from norms import Order
 import refine
 
@@ -14,19 +16,9 @@ def need(v,what):
 
 
 def factor(N):
-    d={}
-    for i in range(2,isqrt(N)+1):
-        if i*i>N:
-            break
-        if N%i==0:
-            e=0
-            while N%i==0:
-                e+=1
-                N//=i
-            d[i]=e
-    if N>1:
-        d[N]=1
-    return d
+    if N < 2:
+        return {}
+    return dict(Counter(curve_forms.factor(N)))
 
 
 def divisors(N):

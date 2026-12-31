@@ -53,7 +53,8 @@ elab "#polynomials " tag:str " : " t:term : command => do
   let row ← liftTermElabM do
     let ty ← Term.elabType t
     Term.synthesizeSyntheticMVarsNoPostponing
-    forallTelescope (← instantiateMVars ty) fun xs _ => do
+    forallTelescope (← instantiateMVars ty) fun xs body => do
+      let mut allRead := body.isConstOf ``False
       let mut rows := #[]
       let mut divs := #[]
       let mut ineqs := #[]
@@ -68,6 +69,7 @@ elab "#polynomials " tag:str " : " t:term : command => do
           intVars := intVars.push (toJson i)
           continue
         if hyp.isAppOfArity ``Dvd.dvd 4 && hyp.getAppArgs[0]!.isConstOf ``Int then
+          allRead := false
           if let some lhs := tree xs (← Residues.reflectInt hyp.appFn!.appArg! 32) then
             if let some rhs := tree xs (← Residues.reflectInt hyp.appArg! 32) then
               divs := divs.push (Json.arr #[lhs,rhs])
@@ -76,52 +78,79 @@ elab "#polynomials " tag:str " : " t:term : command => do
           if α.isConstOf ``Int then
             if let some p := tree xs (.sub (← Residues.reflectInt l 32) (← Residues.reflectInt r 32)) then
               rows := rows.push p
+            else
+              allRead := false
+          else
+            allRead := false
           continue
         if hyp.isAppOfArity ``LE.le 4 && hyp.getAppArgs[0]!.isConstOf ``Int then
           let l := hyp.appFn!.appArg!
           let r := hyp.appArg!
           if let some p := tree xs (.sub (← Residues.reflectInt r 32) (← Residues.reflectInt l 32)) then
             ineqs := ineqs.push (Json.mkObj [("poly", p), ("strict", toJson false), ("hyp", toJson i)])
+          else
+            allRead := false
           continue
         if hyp.isAppOfArity ``LT.lt 4 && hyp.getAppArgs[0]!.isConstOf ``Int then
           let l := hyp.appFn!.appArg!
           let r := hyp.appArg!
           if let some p := tree xs (.sub (← Residues.reflectInt r 32) (← Residues.reflectInt l 32)) then
             ineqs := ineqs.push (Json.mkObj [("poly", p), ("strict", toJson true), ("hyp", toJson i)])
+          else
+            allRead := false
           continue
         if hyp.isAppOfArity ``GE.ge 4 && hyp.getAppArgs[0]!.isConstOf ``Int then
           let l := hyp.appFn!.appArg!
           let r := hyp.appArg!
           if let some p := tree xs (.sub (← Residues.reflectInt l 32) (← Residues.reflectInt r 32)) then
             ineqs := ineqs.push (Json.mkObj [("poly", p), ("strict", toJson false), ("hyp", toJson i)])
+          else
+            allRead := false
           continue
         if hyp.isAppOfArity ``GT.gt 4 && hyp.getAppArgs[0]!.isConstOf ``Int then
           let l := hyp.appFn!.appArg!
           let r := hyp.appArg!
           if let some p := tree xs (.sub (← Residues.reflectInt l 32) (← Residues.reflectInt r 32)) then
             ineqs := ineqs.push (Json.mkObj [("poly", p), ("strict", toJson true), ("hyp", toJson i)])
+          else
+            allRead := false
           continue
         if hyp.isAppOfArity ``Ne 3 && hyp.getAppArgs[0]!.isConstOf ``Int then
           let l := hyp.appFn!.appArg!
           let r := hyp.appArg!
           if let some p := tree xs (.sub (← Residues.reflectInt l 32) (← Residues.reflectInt r 32)) then
             diseqs := diseqs.push (Json.mkObj [("poly", p), ("hyp", toJson i)])
+          else
+            allRead := false
           continue
         if let some neg ← matchNot? hyp then
           if let some (α,l,r) := neg.eq? then
             if α.isConstOf ``Int then
               if let some p := tree xs (.sub (← Residues.reflectInt l 32) (← Residues.reflectInt r 32)) then
                 diseqs := diseqs.push (Json.mkObj [("poly", p), ("hyp", toJson i)])
+              else
+                allRead := false
+            else
+              allRead := false
             continue
           if neg.isAppOfArity ``And 2 then
             if let some ps ← zeroConj xs neg then
               nonzeros := nonzeros.push (Json.mkObj [("polys", toJson ps), ("hyp", toJson i)])
+            else
+              allRead := false
             continue
+          allRead := false
+          continue
         if hyp.isAppOfArity ``Or 2 then
           if let some (vi, vs) ← finiteDisj xs hyp then
             disjs := disjs.push (Json.mkObj [("var", toJson vi), ("values", toJson vs), ("hyp", toJson i)])
+          else
+            allRead := false
+          continue
+        allRead := false
       return Json.mkObj [
         ("id", toJson tag.getString),
+        ("all_read", toJson allRead),
         ("polynomials", toJson rows),
         ("divides", toJson divs),
         ("inequalities", toJson ineqs),

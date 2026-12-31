@@ -1,8 +1,9 @@
 """Run one shard of the unit tests, as CI does, and fail on any skip.
 
 The live tests skip when lean, leanexport or nanoda_bin is missing, so a
-skip means the toolchain is incomplete. Test modules are dealt to shards in
-name order. Run from the repository root:
+skip means the toolchain is incomplete. Test modules are packed across shards
+by deterministic Longest-Processing-Time-First (Graham 1969) scheduling using
+recorded CI durations so wall-clock time stays balanced. Run from the root:
 
     lake env python3 -BS .github/scripts/run_tests.py --shard 0 --shards 8
     python3 -BS .github/scripts/run_tests.py --shards 8 --list
@@ -16,6 +17,68 @@ import time
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
+
+# Measured Ubuntu-24.04 CI durations (seconds) used for deterministic LPT shard packing.
+# Any unlisted test module gets DEFAULT_WEIGHT so new suites stay balanced automatically.
+WEIGHTS = {
+    'tests.test_quadratic_identity': 320,
+    'tests.test_compose': 210,
+    'tests.test_linked_identity': 170,
+    'tests.test_root_obstruction': 140,
+    'tests.test_quotient': 130,
+    'tests.test_jump': 125,
+    'tests.test_descent2': 115,
+    'tests.test_pure_order': 115,
+    'tests.test_norm_factor': 107,
+    'tests.test_exhaustive': 107,
+    'tests.test_cubic': 106,
+    'tests.test_transport': 99,
+    'tests.test_reciprocity': 79,
+    'tests.test_conic': 76,
+    'tests.test_divisor_cover': 73,
+    'tests.test_coupled': 70,
+    'tests.test_cube_descent': 65,
+    'tests.test_reductions': 55,
+    'tests.test_theorems': 49,
+    'tests.test_integrality': 47,
+    'tests.test_forced': 42,
+    'tests.test_quadratic_divisor': 42,
+    'tests.test_algebraic_cert': 40,
+    'tests.test_power_gap': 40,
+    'tests.test_discovery': 40,
+    'tests.test_root_spacing': 37,
+    'tests.test_family_cover': 35,
+    'tests.test_tangent_cover': 34,
+    'tests.test_manifest': 31,
+    'tests.test_refutation': 25,
+    'tests.test_trust': 24,
+    'tests.test_lrat': 23,
+    'tests.test_near_square': 22,
+    'tests.test_exact_partition': 21,
+    'tests.test_quadratic_gap': 21,
+    'tests.test_paired_forms': 6,
+    'tests.test_performance_doctrine': 1,
+    'tests.test_additive': 1,
+    'tests.test_affine_image': 1,
+    'tests.test_cli': 1,
+    'tests.test_gaps': 1,
+    'tests.test_products': 1,
+}
+DEFAULT_WEIGHT = 30
+
+
+def assign_shards(names, shards):
+    """Graham (1969) LPT greedy bin-packing of test modules into balanced shards."""
+    buckets = [[] for _ in range(shards)]
+    loads = [0] * shards
+    ordered = sorted(names, key=lambda n: (-WEIGHTS.get(n, DEFAULT_WEIGHT), n))
+    for name in ordered:
+        idx = min(range(shards), key=lambda i: (loads[i], len(buckets[i]), i))
+        buckets[idx].append(name)
+        loads[idx] += WEIGHTS.get(name, DEFAULT_WEIGHT)
+    for bucket in buckets:
+        bucket.sort()
+    return buckets
 
 
 def flatten(suite):
@@ -46,15 +109,16 @@ def main():
     for test in flatten(suite):
         modules[type(test).__module__].append(test)
     names = sorted(modules)
+    shards = assign_shards(names, args.shards)
     if args.list:
-        for shard in range(args.shards):
-            chosen = names[shard::args.shards]
+        for shard, chosen in enumerate(shards):
             count = sum(len(modules[name]) for name in chosen)
-            print(f'{shard}: {count} tests in', ' '.join(chosen))
+            est = sum(WEIGHTS.get(name, DEFAULT_WEIGHT) for name in chosen)
+            print(f'{shard}: {count} tests (~{est}s) in', ' '.join(chosen))
         return
     runner = unittest.TextTestRunner(stream=sys.stdout, verbosity=2)
     rows, bad = [], []
-    for name in names[args.shard::args.shards]:
+    for name in shards[args.shard]:
         start = time.monotonic()
         result = runner.run(unittest.TestSuite(modules[name]))
         problems = (len(result.failures) + len(result.errors) + len(result.skipped)

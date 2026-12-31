@@ -181,8 +181,20 @@ def denial(p, idx):
     else:
         lines.append('  · rcases hit with '+'|'.join('h' for _ in classes)+' <;> norm_num [h]')
     if 'root' in p:
-        lines += ['  · intro p hp ne pd',f'    have le : p ≤ {r} := Nat.le_of_dvd (by decide) pd',
-                  '    interval_cases p <;> norm_num at *']
+        if r == 1:
+            lines += ['  · intro p hp _ pd; exact (hp.not_dvd_one pd).elim']
+        else:
+            pf = norm.prime_factors(r)
+            lines += ['  · intro p hp ne pd',
+                      f'    have mem := (Nat.mem_primeFactorsList (n:={r}) (by decide)).mpr ⟨hp,pd⟩',
+                      f'    rw [show Nat.primeFactorsList {r} = {pf} by decide +kernel] at mem',
+                      '    simp only [List.mem_cons,List.not_mem_nil,or_false] at mem']
+            if len(pf) == 1:
+                lines += ['    subst mem', '    exact absurd rfl ne' if pf[0] == 2 else '    norm_num']
+            else:
+                lines.append('    rcases mem with ' + '|'.join('rfl' for _ in pf))
+                for q in pf:
+                    lines.append('    · exact absurd rfl ne' if q == 2 else '    · norm_num')
     return lines
 
 

@@ -39,7 +39,7 @@ def signedTest (n : ℤ) (ds : List ℤ) :=
 
 theorem signed {d n : ℤ} {ds : List ℤ} (nz : n≠0)
     (test : signedTest n ds=true) (div : d∣n) : d ∈ ds := by
-  have pos : 0 < |d| := abs_pos.mpr (by rintro rfl; simp_all)
+  have pos : 0 < |d| := abs_pos.mpr (by rintro rfl; exact nz (zero_dvd_iff.mp div))
   have bd : |d| ≤ |n| := Int.le_of_dvd (abs_pos.mpr nz) (by simpa using div)
   rw [← Int.natCast_natAbs n] at bd
   have row := List.all_eq_true.mp test (|d|-1).toNat (List.mem_range.mpr (by omega))

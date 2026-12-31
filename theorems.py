@@ -14,6 +14,7 @@ import uuid
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT / 'engine'))
 import norm_laws
+import poly
 import reductions
 import pure_order
 import compose
@@ -261,7 +262,42 @@ def _steps_modules(seeds):
     return modules, used, methods
 
 
-def propose(cases, src, compile_one, imports, env=None, lean=None, compile_leaf=None):
+def _record_has_small_witness(rec):
+    """True when every binder and hypothesis in `rec` was faithfully parsed (`all_read`)
+    and a small integer assignment satisfies all of them — proving the claim is false
+    (unprovable in sound Lean), so `#probe` need not search it."""
+    if not rec.get('all_read') or rec.get('divides'):
+        return False
+    try:
+        eqs = [poly.from_tree(t) for t in rec.get('polynomials', ())]
+        ineqs = []
+        for item in rec.get('inequalities', ()):
+            p = poly.from_tree(item['poly'])
+            if item.get('strict'):
+                p = poly.sub(p, poly.const(1))
+            ineqs.append(p)
+        diseqs = [poly.from_tree(item['poly']) for item in rec.get('disequalities', ())]
+        nonzeros = [[poly.from_tree(t) for t in item['polys']] for item in rec.get('nonzeros', ())]
+        disjs = [dict(var=int(item['var']), values=[int(v) for v in item['values']])
+                 for item in rec.get('disjunctions', ())]
+        var_set = {int(v) for v in rec.get('int_vars', ())}
+        for p in eqs + ineqs + diseqs:
+            var_set.update(poly.variables(p))
+        for group in nonzeros:
+            for p in group:
+                var_set.update(poly.variables(p))
+        for dj in disjs:
+            var_set.add(dj['var'])
+        vars_list = sorted(var_set)
+    except (ValueError, KeyError, TypeError):
+        return False
+    radius = 4 if len(vars_list) <= 2 else 3
+    return poly.has_small_witness(
+        vars_list, eqs, ineqs, diseqs, disjs, nonzeros=nonzeros, radius=radius
+    ) is not None
+
+
+def propose(cases, src, compile_one, imports, env=None, lean=None, compile_leaf=None, skipped=None):
     """Select a checked intermediate lemma from the elaborated hypotheses."""
     batch = imports+OPTIONS+''.join(
         f'#polynomials "{k}" : ({v})\n' for k,v in cases.items())
@@ -312,6 +348,8 @@ def propose(cases, src, compile_one, imports, env=None, lean=None, compile_leaf=
             step['name'] = definitions[prop][0]
         if seed:
             seeds[rec['id']] = seed
+        elif skipped is not None and _record_has_small_witness(rec):
+            skipped.add(rec['id'])
     for name in ('reductions', 'dilation', 'exhaustive'):
         if name in traces:
             write_json(src/(name+'.json'), traces[name])
@@ -404,27 +442,37 @@ def search(cases, depth, out, facts_dir=None, *, targets=None, declarations=None
         log = prepare_modules(src, env, lean, compile_one)
         facts = import_facts(facts_dir,src,compile_one)
         imports = 'import Probe\n' + ('import Facts\n' if facts else '')
-        seeds = propose(cases,src,compile_one,imports,env=env,lean=lean,compile_leaf=compile_leaf)
+        skipped = set()
+        seeds = propose(cases,src,compile_one,imports,env=env,lean=lean,compile_leaf=compile_leaf,skipped=skipped)
         if seeds:
             imports += 'import Steps\n'
-        queries = imports+OPTIONS+''.join(
-            f'#probe "{k}" {depth}{using(seeds.get(k),facts)} : ({v})\n' for k,v in cases.items())
-        (src/'Requests.lean').write_text(queries)
-        print('Searching',len(cases),'claims',flush=True)
-        log += compile_leaf('Requests')
+        pending = [k for k in cases if k not in skipped]
+        by_id = {}
+        if pending:
+            queries = imports+OPTIONS+''.join(
+                f'#probe "{k}" {depth}{using(seeds.get(k),facts)} : ({cases[k]})\n' for k in pending)
+            (src/'Requests.lean').write_text(queries)
+            if skipped:
+                print('Searching',len(pending),'claims',f'({len(skipped)} skipped via witness)',flush=True)
+            else:
+                print('Searching',len(pending),'claims',flush=True)
+            log += compile_leaf('Requests')
+            records = [json.loads(line[9:]) for line in log.splitlines() if line.startswith('ADYNATOS ')]
+            require([r['id'] for r in records] == pending, 'missing or unexpected search record')
+            by_id = {r['id']: r for r in records}
         (src/'search.log').write_text(log)
-        records = [json.loads(line[9:]) for line in log.splitlines() if line.startswith('ADYNATOS ')]
-        require([r['id'] for r in records] == list(cases), 'missing or unexpected search record')
         rows, names = {}, []
-        for record in records:
-            key = record.pop('id')
+        for key in cases:
             row = dict(statement=cases[key],status='UNKNOWN')
             if key in seeds:
                 row['seed'] = seeds[key]
-            if record['depth']:
+            record = by_id.get(key)
+            if record and record['depth']:
+                rec_copy = dict(record)
+                rec_copy.pop('id', None)
                 name = 'AdynatosClaim_'+key
                 names.append(name)
-                row.update(status='PROVED',theorem=name,**record)
+                row.update(status='PROVED',theorem=name,**rec_copy)
             rows[key] = row
         audit = dict(roots=[],lean='NO_CLAIMS',nanoda='NO_CLAIMS')
         if names:
