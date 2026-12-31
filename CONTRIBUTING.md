@@ -11,7 +11,7 @@ The most useful reports are the smallest claim that should have been proved and 
 ## Propose a change
 
 1. Follow the [installation instructions](README.md#install) and create a branch from the latest `main`.
-2. Keep the change focused on one result. For a new search rule, include a case it should prove and a nearby false claim it must leave unresolved. [test_discovery.py](tests/test_discovery.py) shows how to check both. Follow the [Performance Doctrine](docs/performance-doctrine.md) (summarized for coding agents in [AGENTS.md](AGENTS.md)).
+2. Keep the change focused on one result. For a new search rule, include a case it should prove and a nearby false claim it must leave unresolved. [test_discovery.py](tests/test_discovery.py) shows how to check both. Follow the [Porismo Performance Canon](https://github.com/Porismo/Perf-Canon) (Adynatos profiles and local rules are declared in [AGENTS.md](AGENTS.md)).
 3. Run the [checks](#checks) and note which ones you ran.
 4. Open a pull request with a [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/) title. Say what changed and how you checked it. Add a line to the [changelog](CHANGELOG.md) if a reader would notice the change.
 

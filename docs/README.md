@@ -2,13 +2,13 @@
 
 Everything about Adynatos beyond the [README](../README.md), one page per purpose.
 
-[README](../README.md) · [Documentation](README.md) · [Guide](guide.md) · [Reference](reference.md) · [Performance Doctrine](performance-doctrine.md)
+[README](../README.md) · [Documentation](README.md) · [Guide](guide.md) · [Reference](reference.md) · [Performance Canon](https://github.com/Porismo/Perf-Canon)
 
 ## Start here
 
 - [Guide](guide.md): state a claim, read a result and choose between the kinds of search.
 - [Reference](reference.md): the declaration format, search rules, outputs, limits and coverage.
-- [Performance Doctrine](performance-doctrine.md): the standing eight-principle algorithmic, kernel-checking, and Lean-emission doctrine governing every engine, grounded in 1960s–1980s literature and enforced automatically by tests (also referenced in [`AGENTS.md`](../AGENTS.md)).
+- [Performance Canon](https://github.com/Porismo/Perf-Canon): the single Porismo Performance Canon governing every engine (Adynatos's declared profiles and Lean/Nanoda enforcement rules live in [`AGENTS.md`](../AGENTS.md) and `tests/test_performance_doctrine.py`).
 
 ## Results
 
