@@ -11,22 +11,18 @@ Adynatos proves impossibility claims (Diophantine equations, polynomial/ILP syst
   - Every proved theorem must depend strictly on a subset of `['propext', 'Classical.choice', 'Quot.sound']` and pass both Lean and Nanoda (`leanpipe.untrusted(src, '')` must return `None`).
   - `recheck.py --rebuild` must rebuild saved proofs from source `.lean` files and match the exported proof byte for byte. Any `.olean` cache optimization must preserve copying every `.lean` source into the output directory and honor `ADYNATOS_CACHE_DIR` and `ADYNATOS_NO_CACHE=1`.
 
-## 2. Mandatory Performance Doctrine
+## 2. Performance Canon
 
-**Every agent MUST read and strictly follow [`docs/performance-doctrine.md`](docs/performance-doctrine.md) before authoring, modifying, or reviewing any engine, Lean checker, emitter, or search path.**
+This repository is governed by the single **Porismo Performance Canon** at <https://github.com/Porismo/Perf-Canon>. Every agent MUST read and follow <https://github.com/Porismo/Perf-Canon> before authoring, modifying, or reviewing any engine, Lean checker, emitter, or search path. Do not copy, paraphrase, or maintain competing local performance doctrines, rubrics, or law lists in this repository.
 
-The eight doctrinal principles (P1–P8) are mandatory across all original and new engines:
+**Declared Substrate & Domain Profiles:**
 
-1. **P1. Full Decomposition & Factorization** — decompose constraints into connected components (`poly.connected_components`), block-diagonalize disjoint Gram matrices, extract primitive content (`poly.primitive`), and hoist shared prime/positivity subproofs once per branch.
-2. **P2. Canonical Quotienting & Symmetry Collapse** — normalize canonical keys (`poly.canonical`), memoize canonical failed states in DAG search, and collapse exact involutions inside Lean helper theorems rather than emitting mirrored proof trees.
-3. **P3. Cheap-Before-Expensive Witness & Modular Screening** — reject solvable controls in `< 100 ms` (target `< 1 ms`) via small-box witness screening (`poly.has_small_witness`, `_has_small_*_point`, `_has_small_quartic_sol`) **before** deep search, while never screening sublattice-restricted `Given` wrappers with unconstrained integer points; derive RUP/Farkas hints directly from solver state rather than rescanning databases.
-4. **P4. Reflected Parameterized Checkers Over Tactic Scripts** — factor repeated proof structure into compact kernel-checked theorems in `lean/*.lean` verified via `decide +kernel`; use structurally recursive kernel-fast data structures (e.g. radix `Trie`, not `List` scans or `WellFounded.fix` inside `decide +kernel` — remember Lean 4's kernel WHNF reduces `Array` via `List`).
-5. **P5. Minimal Core Extraction & Dead-Step Pruning** — strip dead CNF clauses, dead learned LRAT steps, unused SAT atoms, dead Chvátal–Gomory cuts, unused hypotheses, and redundant `h0 : g = g` transport steps before emitting Lean proofs.
-6. **P6. Fraction-Free & Swell-Controlled Exact Arithmetic** — divide out integer content, avoid dead allocations and redundant eliminations, use `heapq` + Gebauer–Möller Product & Chain Criteria for Buchberger, and use plain `dict` polynomial arithmetic in hot loops.
-7. **P7. Explicit-Context, Zero-Search Tactic Hygiene** — **zero `simp_all`**, **zero bare `simp`**, **zero unconstrained `linarith` / `nlinarith`** (always `simp only [...]`, `linarith only [...]`, `nlinarith only [...]`), **zero `interval_cases`** over wide numeric ranges, **`decide +kernel`** over elaborator `decide` on tables/moduli, and prefer `linear_combination` over `ring`.
-8. **P8. Minimal Dependency Closure & Modular Compilation** — keep `lean/*.lean` imports minimal, split unrelated heavy libraries (as with `QuarticReciprocity.lean` vs. `Reciprocity.lean`), route only needed modules in `theorems._steps_modules`, cache static step `.olean` modules via `prepare_step_module`, and never write `.olean` files for leaf queries (`Equations.lean`, `Requests.lean`).
+- **Exactness & Search:** `Zero-Trust-Certified` (untrusted discovery heuristics, witness screens, and pruning are permitted only because Lean 4 + Nanoda verify every emitted proof; witness screens must never reject sublattice-restricted `Given` wrappers or incomplete parses unsoundly).
+- **Substrate & Safety:** `Python + Lean 4 Kernel` (plain CPython `dict`/`heapq` in search; pure-`ℕ` GMP ASTs and structurally recursive radix `Trie`s inside Lean `decide +kernel`; zero `simp_all`, zero bare `simp`, zero unconstrained `linarith`/`nlinarith`, zero `interval_cases` over wide ranges; minimal `lean/*.lean` imports, `theorems._steps_modules` routing, content-addressed `.olean` caching via `prepare_step_module`, and no `.olean` emission for leaf queries).
+- **Concurrency & Cadence:** `Single-Threaded Core` (per-search deterministic CPU execution; LPT-balanced CI shards in `.github/scripts/run_tests.py`).
+- **Verification:** `Dual-Kernel Formal` (Lean 4 + Nanoda, standard axioms only, byte-for-byte `recheck.py --rebuild`).
 
-When adding a new engine or emitter, add corresponding proof-size, tactic-hygiene, import-closure, and solvable-control latency assertions to [`tests/test_performance_doctrine.py`](tests/test_performance_doctrine.py).
+When adding a new engine or emitter, add corresponding proof-size, tactic-hygiene, import-closure, and solvable-control assertions to [`tests/test_performance_doctrine.py`](tests/test_performance_doctrine.py).
 
 ## 3. Repository Layout
 
@@ -34,14 +30,14 @@ When adding a new engine or emitter, add corresponding proof-size, tactic-hygien
 - `engine/` — untrusted discovery methods (`registry.py` defines method order; note `tests/test_compose.py:Registry.test_order`), sparse polynomial core (`poly.py`), Lean/Nanoda pipeline (`leanpipe.py`).
 - `lean/` — trusted Lean 4 certificate checkers and tactics (`lakefile.toml` builds the `Adynatos` tactic library; other files are compiled per run and cached by content hash).
 - `tests/` — unit and live Lean + Nanoda test suites (sharded across 8 CI jobs via `.github/scripts/run_tests.py`).
-- `docs/` — user guide, technical reference, and [`docs/performance-doctrine.md`](docs/performance-doctrine.md).
+- `docs/` — user guide and technical reference.
 
 ## 4. Verification & Pull Request Rules
 
 Always activate elan (`export PATH="$HOME/.elan/bin:$PATH"`) and run commands from the repository root with `lake env`:
 
 ```sh
-# 1. Automated Performance Doctrine & soundness checks (< 1 s)
+# 1. Automated Performance Canon & soundness checks (< 1 s)
 python3 -BS -m unittest -v tests.test_performance_doctrine
 
 # 2. Targeted live Lean + Nanoda tests for touched modules

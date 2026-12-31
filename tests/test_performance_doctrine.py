@@ -1,16 +1,8 @@
-"""Automated enforcement of the Adynatos Performance Doctrine (docs/performance-doctrine.md).
+"""Automated enforcement of Porismo/Perf-Canon compliance and Adynatos kernel hygiene.
 
-Checks Law 0 + all eight doctrine principles across both original and new engines,
-and verifies the doctrine document, root AGENTS.md mandate, witness short-circuit
-soundness, modular engine splits, and CI LPT shard balance remain intact:
-  P1. Full decomposition & factorization (Tarjan components, block SOS)
-  P2. Canonical quotienting & symmetry collapse
-  P3. Cheap-before-expensive witness screening (< 100 ms on solvable controls)
-  P4. Reflected parameterized checkers & proof-size budgets
-  P5. Minimal core extraction & dead-step/dead-cut pruning
-  P6. Swell-controlled exact arithmetic & CDCL/LRAT speed
-  P7. Explicit-context, zero-search tactic hygiene (0 `simp_all`, 0 bare `linarith`, 0 `interval_cases`)
-  P8. Minimal dependency closure & zero untrusted tokens across all `lean/*.lean`
+Checks Law 0, anti-heresy single-canon wiring in AGENTS.md, and Adynatos's deterministic
+soundness, tactic-hygiene, import-closure, proof-size, witness-screening, modular-split,
+and CI LPT shard invariants.
 """
 import importlib.util
 from pathlib import Path
@@ -49,13 +41,28 @@ def _has_bare_linarith(proof_src):
 
 class PerformanceDoctrineTests(unittest.TestCase):
     def test_soundness_and_minimal_import_closure(self):
-        # Verify the Performance Doctrine doc and root AGENTS.md mandate exist and link cleanly.
-        doctrine = ROOT / 'docs' / 'performance-doctrine.md'
+        # Verify single-canon wiring in AGENTS.md and absence of competing local canon copies.
+        for competing in (
+            'docs/performance-doctrine.md',
+            'docs/performance-rubric.md',
+            'docs/performance-canon.md',
+        ):
+            self.assertFalse(
+                (ROOT / competing).exists(),
+                f'competing local canon file {competing} must not exist; reference https://github.com/Porismo/Perf-Canon in AGENTS.md',
+            )
         agents_md = ROOT / 'AGENTS.md'
-        self.assertTrue(doctrine.is_file(), 'missing docs/performance-doctrine.md')
         self.assertTrue(agents_md.is_file(), 'missing AGENTS.md')
-        self.assertIn('docs/performance-doctrine.md', agents_md.read_text())
-        self.assertIn('tests/test_performance_doctrine.py', agents_md.read_text())
+        agents_text = agents_md.read_text()
+        for req in (
+            'https://github.com/Porismo/Perf-Canon',
+            'Zero-Trust-Certified',
+            'Python + Lean 4 Kernel',
+            'Single-Threaded Core',
+            'Dual-Kernel Formal',
+            'tests/test_performance_doctrine.py',
+        ):
+            self.assertIn(req, agents_text, f'AGENTS.md missing {req}')
 
         # P8 + Hard Soundness: zero untrusted tokens in every Lean file.
         lean_files = sorted((ROOT / 'lean').glob('*.lean'))
