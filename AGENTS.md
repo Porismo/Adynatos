@@ -22,7 +22,7 @@ This repository is governed by the single **Porismo Performance Canon** at <http
 - **Concurrency & Cadence:** `Single-Threaded Core` (per-search deterministic CPU execution; LPT-balanced CI shards in `.github/scripts/run_tests.py`).
 - **Verification:** `Dual-Kernel Formal` (Lean 4 + Nanoda, standard axioms only, byte-for-byte `recheck.py --rebuild`).
 
-When adding a new engine or emitter, add corresponding proof-size, tactic-hygiene, import-closure, and solvable-control assertions to [`tests/test_performance_doctrine.py`](tests/test_performance_doctrine.py).
+When adding a new engine or emitter, add corresponding proof-size, tactic-hygiene, import-closure, and solvable-control assertions to [`tests/test_perf_canon.py`](tests/test_perf_canon.py).
 
 ## 3. Repository Layout
 
@@ -38,7 +38,7 @@ Always activate elan (`export PATH="$HOME/.elan/bin:$PATH"`) and run commands fr
 
 ```sh
 # 1. Automated Performance Canon & soundness checks (< 1 s)
-python3 -BS -m unittest -v tests.test_performance_doctrine
+python3 -BS -m unittest -v tests.test_perf_canon
 
 # 2. Targeted live Lean + Nanoda tests for touched modules
 lake env python3 -BS -m unittest -v tests.test_<module>

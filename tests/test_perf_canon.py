@@ -39,7 +39,7 @@ def _has_bare_linarith(proof_src):
     return False
 
 
-class PerformanceDoctrineTests(unittest.TestCase):
+class PerfCanonTests(unittest.TestCase):
     def test_soundness_and_minimal_import_closure(self):
         # Verify single-canon wiring in AGENTS.md and absence of competing local canon copies.
         for competing in (
@@ -60,7 +60,7 @@ class PerformanceDoctrineTests(unittest.TestCase):
             'Python + Lean 4 Kernel',
             'Single-Threaded Core',
             'Dual-Kernel Formal',
-            'tests/test_performance_doctrine.py',
+            'tests/test_perf_canon.py',
         ):
             self.assertIn(req, agents_text, f'AGENTS.md missing {req}')
 
