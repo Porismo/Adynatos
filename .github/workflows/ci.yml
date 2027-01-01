@@ -27,7 +27,7 @@ jobs:
         with:
           python-version: ${{ env.PYTHON_VERSION }}
       - name: Run deterministic Perf-Canon & soundness checks (< 5 s)
-        run: python3 -BS -m unittest -v tests.test_performance_doctrine
+        run: python3 -BS -m unittest -v tests.test_perf_canon
 
   replay:
     name: Replay committed proofs

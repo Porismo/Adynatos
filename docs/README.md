@@ -8,7 +8,7 @@ Everything about Adynatos beyond the [README](../README.md), one page per purpos
 
 - [Guide](guide.md): state a claim, read a result and choose between the kinds of search.
 - [Reference](reference.md): the declaration format, search rules, outputs, limits and coverage.
-- [Performance Canon](https://github.com/Porismo/Perf-Canon): the single Porismo Performance Canon governing every engine (Adynatos's declared profiles and Lean/Nanoda enforcement rules live in [`AGENTS.md`](../AGENTS.md) and `tests/test_performance_doctrine.py`).
+- [Performance Canon](https://github.com/Porismo/Perf-Canon): the single Porismo Performance Canon governing every engine (Adynatos's declared profiles and Lean/Nanoda enforcement rules live in [`AGENTS.md`](../AGENTS.md) and `tests/test_perf_canon.py`).
 
 ## Results
 

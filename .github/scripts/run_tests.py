@@ -57,7 +57,7 @@ WEIGHTS = {
     'tests.test_exact_partition': 21,
     'tests.test_quadratic_gap': 21,
     'tests.test_paired_forms': 6,
-    'tests.test_performance_doctrine': 1,
+    'tests.test_perf_canon': 1,
     'tests.test_additive': 1,
     'tests.test_affine_image': 1,
     'tests.test_cli': 1,
