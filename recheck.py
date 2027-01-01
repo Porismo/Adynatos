@@ -133,7 +133,7 @@ def recheck(folder, *, quiet=False, rebuild=False):
         print(msg)
         if rebuild:
             print(f'The sources rebuild the saved export. All {len(roots)} recorded statements follow from their roots.')
-    return True
+    return folder/'proof.ndjson.gz'
 
 
 def source_order(folder):

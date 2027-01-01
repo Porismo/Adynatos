@@ -238,13 +238,14 @@ def propose(cases, src, compile_one, imports, env=None, lean=None, compile_leaf=
     for rec in records:
         # Law 4 cheap-before-expensive: when every binder and hypothesis was faithfully
         # parsed (`all_read`) and no `divides` exist, an exact small integer witness proves
-        # the claim false — skip all 31 engines, reductions, AND `#probe` in < 0.5 ms.
-        if skipped is not None and _record_has_small_witness(rec):
+        # the claim false — preserve direct registry seeds/traces, then skip expensive
+        # reduction chains (`compose.*`), `registry.last`, and `#probe`.
+        has_witness = skipped is not None and _record_has_small_witness(rec)
+        if has_witness:
             skipped.add(rec['id'])
-            continue
         method, seed = registry.first(rec, traces, norm_laws.LAWS)
         steps = [(seed, method.module)] if seed else []
-        if seed is None:
+        if seed is None and not has_witness:
             # No method has a seed for the equation as written: look for a reduction to one
             # that a typed method takes.
             seed = compose.discover(rec['polynomials'], registry.TYPED)
