@@ -3,11 +3,21 @@ import Reduction
 namespace Adynatos
 set_option maxHeartbeats 2000000
 
-def every (N : ℕ) (f : ℕ → Bool) : Bool := (List.range N).all f
+/-- Zero-allocation structural countdown over `0, 1, ..., N - 1` in pure `ℕ`. -/
+def every : ℕ → (ℕ → Bool) → Bool
+  | 0, _ => true
+  | k + 1, f => f k && every k f
 
-theorem atIndex {N : ℕ} {f : ℕ → Bool} (h : every N f = true)
-    {i : ℕ} (hi : i < N) : f i = true :=
-  List.all_eq_true.mp h i (List.mem_range.mpr hi)
+theorem atIndex {N : ℕ} {f : ℕ → Bool} : every N f = true →
+    ∀ {i : ℕ}, i < N → f i = true := by
+  induction N with
+  | zero => intro _ _ hi; exact absurd hi (Nat.not_lt_zero _)
+  | succ k ih =>
+    intro h i hi
+    simp only [every, Bool.and_eq_true] at h
+    rcases Nat.lt_succ_iff_lt_or_eq.mp hi with hlt | rfl
+    · exact ih h.2 hlt
+    · exact h.1
 
 theorem atResidue {m : ℕ} (hp : 0 < m) {f : ℤ → Bool}
     (h : every m (fun i => f i) = true) (x : ℤ) : f (x % (m:ℤ)) = true := by

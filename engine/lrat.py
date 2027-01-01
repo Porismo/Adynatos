@@ -169,10 +169,25 @@ def _compact_atoms(clauses, steps, atom_id):
 def discover_bounded(vars_list, eqs, ineqs, diseqs=(), disjs=()):
     """Encode a finite-domain integer constraint system into CNF and prove UNSAT via LRAT.
 
+    Law 3: decomposes decoupled systems via Tarjan connected components so a bounded
+    impossible component still closes even if another component is unbounded.
     Applies unary-first Wos-Overbeek subsumption before solving, and backward UNSAT-core
     clause + atom compaction after solving so the Lean proof only certifies core clauses.
     """
     if not vars_list:
+        return None
+    comps = poly.connected_components(vars_list, eqs, ineqs, diseqs, disjs)
+    if len(comps) > 1:
+        for cvars, ceq_i, cin_i, cdis_i, cdj_i in comps:
+            res = discover_bounded(
+                cvars,
+                [eqs[i] for i in ceq_i],
+                [ineqs[i] for i in cin_i],
+                [diseqs[i] for i in cdis_i],
+                [disjs[i] for i in cdj_i],
+            )
+            if res is not None:
+                return res
         return None
     domains = _extract_domains(vars_list, eqs, ineqs, disjs)
     if not all(v in domains for v in vars_list):
@@ -579,7 +594,7 @@ def certify_cases(cases, out, *, check_lean=True):
             ]
         (src / 'Claims.lean').write_text('\n'.join(lines))
         if roots:
-            rep = leanpipe.replay(src, [], roots, True, libraries=['Lrat'])
+            rep = leanpipe.replay(src, [], roots, True, libraries=['Lrat'], cached_libraries=True)
             audit.update(rep)
         else:
             audit.update(roots=[], lean='NO_CLAIMS', nanoda='NO_CLAIMS')

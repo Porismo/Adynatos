@@ -129,7 +129,7 @@ def _sign(plan, H, T, xv, yv, text, fP):
         hints = [f'sq_nonneg (2*{s["q"]}*{wide} + ({text(s["B"])}))']
         if len(s['D']) == 3:
             hints.append(f'sq_nonneg (2*{s["D"][2]}*{xv} + ({s["D"][1]}))')
-        return [f'have nonneg : 0 ≤ {H} := by nlinarith [{", ".join(hints)}]',
+        return [f'have nonneg : 0 ≤ {H} := by nlinarith only [{", ".join(hints)}]',
                 f'have pos : 0 < {H} := {NS}.left_pos iden {positive} nonneg']
     square = f'sq_nonneg (2*{s["alpha"] ** 2}*{wide} + ({text(s["t1"])}))'
     if s['kind'] == 'fibres':
@@ -145,7 +145,7 @@ def _sign(plan, H, T, xv, yv, text, fP):
                     f'        ⟨{gap}, by omega, by omega⟩',
                     f'      have e : 0 ≤ {_series(cs)} := by positivity',
                     '      exact e.trans_eq (by ring)',
-                    f'    nlinarith [{square}, hG]']
+                    f'    nlinarith only [{square}, hG]']
         for x0, p in s['fibres']:
             out.append(f'  · exact ({NS}.off_fibre {p} {fP} ({x0}) {xv} {yv} (by decide) (by decide +kernel) h eq).elim')
         return out + [f'have pos : 0 < {H} := {NS}.right_pos iden {positive} hT']
@@ -160,9 +160,9 @@ def _sign(plan, H, T, xv, yv, text, fP):
         else:
             out += [f'have hG : 0 ≤ {text(G)} := by',
                     f'  rcases le_or_gt {xv} ({s["k"]}) with h | h <;>',
-                    f'    nlinarith [sq_nonneg ({xv} - ({s["k"]})), sq_nonneg ({xv} - ({s["k"]}) - 1)]']
+                    f'    nlinarith only [h, sq_nonneg ({xv} - ({s["k"]})), sq_nonneg ({xv} - ({s["k"]}) - 1)]']
         hints.append('hG')
-    return out + [f'have hT : 0 ≤ {T} := by nlinarith [{", ".join(hints)}]',
+    return out + [f'have hT : 0 ≤ {T} := by nlinarith only [{", ".join(hints)}]',
                   f'have pos : 0 < {H} := {NS}.right_pos iden {positive} hT']
 
 

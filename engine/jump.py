@@ -4,28 +4,42 @@ Monomials are sorted strings. Each letter is one factor, and k is the
 parameter. The search may force a solution to reach the zero boundary.
 Only the generated Lean implication certifies the result.
 """
-from collections import Counter
 from itertools import combinations, permutations
 
 
 def add(p, q, scale=1):
-    out = Counter(p)
+    out = dict(p)
     for term, c in q.items():
-        out[term] += scale*c
-    return {t:c for t,c in out.items() if c}
+        v = out.get(term, 0) + scale * c
+        if v:
+            out[term] = v
+        elif term in out:
+            del out[term]
+    return out
 
 
 def substitute(poly, subs):
     out = {}
     for term, c in poly.items():
-        acc = {'':c}
+        acc = {'': c}
         for v in term:
-            nxt = Counter()
+            sub_v = subs.get(v, {v: 1})
+            nxt = {}
             for a, b in acc.items():
-                for x, y in subs.get(v, {v:1}).items():
-                    nxt[''.join(sorted(a+x))] += b*y
+                for x, y in sub_v.items():
+                    key = ''.join(sorted(a + x)) if a and x else (a or x)
+                    val = nxt.get(key, 0) + b * y
+                    if val:
+                        nxt[key] = val
+                    elif key in nxt:
+                        del nxt[key]
             acc = nxt
-        out = add(out, acc)
+        for k, v in acc.items():
+            nv = out.get(k, 0) + v
+            if nv:
+                out[k] = nv
+            elif k in out:
+                del out[k]
     return out
 
 
@@ -165,15 +179,20 @@ def emit(poly, variables, plan):
     return prop, '\n'.join(proof)
 
 def multiply(p, q):
-    res = Counter()
+    res = {}
     for a, b in p.items():
         for x, y in q.items():
-            if len(a+x)>8:
+            if len(a) + len(x) > 8:
                 raise ValueError('degree limit')
-            res[''.join(sorted(a+x))] += b*y
-    if len(res)>80:
+            key = ''.join(sorted(a + x)) if a and x else (a or x)
+            v = res.get(key, 0) + b * y
+            if v:
+                res[key] = v
+            elif key in res:
+                del res[key]
+    if len(res) > 80:
         raise ValueError('term limit')
-    return {t:c for t,c in res.items() if c}
+    return res
 
 
 def read_tree(t, variables):

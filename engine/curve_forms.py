@@ -1,6 +1,7 @@
 """Polynomial algebra, norm forms and bounded factorization for cubic curves."""
 import cmath
 from fractions import Fraction
+from functools import lru_cache
 from itertools import combinations
 from math import gcd, isqrt, lcm
 
@@ -138,6 +139,63 @@ def as_y(p):
 
 def from_y(cs):
     return {(i, j): c for j, cf in enumerate(cs) for i, c in enumerate(cf) if c}
+
+
+def compile_mod(p, m):
+    """Compile a bivariate polynomial `{(i, j): c}` modulo `m` into a fast evaluator `f(x, y)`."""
+    max_j = 0
+    max_i = 0
+    for (i, j), c in p.items():
+        if c % m:
+            if j > max_j:
+                max_j = j
+            if i > max_i:
+                max_i = i
+    if max_j <= 2 and max_i <= 2:
+        # Specialized loop-free closures for linear/quadratic H = q*y^2 + B(x)*y + C(x) (99% of calls).
+        c00 = p.get((0, 0), 0) % m
+        c10 = p.get((1, 0), 0) % m
+        c20 = p.get((2, 0), 0) % m
+        c01 = p.get((0, 1), 0) % m
+        c11 = p.get((1, 1), 0) % m
+        c21 = p.get((2, 1), 0) % m
+        c02 = p.get((0, 2), 0) % m
+        c12 = p.get((1, 2), 0) % m
+        c22 = p.get((2, 2), 0) % m
+        if max_j == 1 and c11 == 0 and c21 == 0:
+            if c20 == 0:
+                return lambda x, y, _c00=c00, _c10=c10, _c01=c01, _m=m: (_c01 * y + _c10 * x + _c00) % _m
+            return lambda x, y, _c00=c00, _c10=c10, _c20=c20, _c01=c01, _m=m: (_c01 * y + (_c20 * x + _c10) * x + _c00) % _m
+        if max_j == 2 and c12 == 0 and c22 == 0 and c21 == 0:
+            return lambda x, y, _c00=c00, _c10=c10, _c20=c20, _c01=c01, _c11=c11, _c02=c02, _m=m: (
+                (_c02 * y + _c11 * x + _c01) * y + (_c20 * x + _c10) * x + _c00
+            ) % _m
+    # General Horner-in-y, Horner-in-x evaluator (zero pow() calls).
+    rows = []
+    for j in range(max_j, -1, -1):
+        row = [p.get((i, j), 0) % m for i in range(max_i, -1, -1)]
+        while row and row[0] == 0:
+            row.pop(0)
+        rows.append(tuple(row))
+    rows = tuple(rows)
+
+    def _eval(x, y, _rows=rows, _m=m):
+        xm = x % _m
+        ym = y % _m
+        acc = 0
+        for row in _rows:
+            v = 0
+            for c in row:
+                v = (v * xm + c) % _m
+            acc = (acc * ym + v) % _m
+        return acc
+
+    return _eval
+
+
+def eval_compiled(ev, x, y, m):
+    """Evaluate a `compile_mod(p, m)` compiled evaluator at `(x, y)`."""
+    return ev(x, y)
 
 
 def value(p, x, y, m):
@@ -359,14 +417,24 @@ def integral_form(r, A, ur, vr, d):
     g = 0
     for c in U + V:
         g = gcd(g, c)
+    # Strip any square factor `f^2 | kappa` with `f | g` in O(sqrt(g)) time.
     f = 2
-    while f <= g:
-        if g % f == 0 and kappa % (f * f) == 0:
-            U, V, kappa, g = [c // f for c in U], [c // f for c in V], kappa // (f * f), g // f
-        elif g % f == 0:
-            g //= f
-        else:
-            f += 1
+    step = 1
+    while f * f <= g:
+        if g % f == 0:
+            while g % f == 0 and kappa % (f * f) == 0:
+                U = [c // f for c in U]
+                V = [c // f for c in V]
+                kappa //= f * f
+                g //= f
+            while g % f == 0:
+                g //= f
+        f += step
+        step = 2
+    if g > 1 and kappa % (g * g) == 0:
+        U = [c // g for c in U]
+        V = [c // g for c in V]
+        kappa //= g * g
     if add(mul(U, U), scale(mul(V, V), d)) != scale(r, kappa):
         return None
     return kappa, d, trim(U), trim(V)
@@ -437,8 +505,25 @@ def valuation(n, l):
     return v
 
 
+@lru_cache(maxsize=4096)
+def _odd_primes_cached(m):
+    while m and (m & 1) == 0:
+        m >>= 1
+    out = []
+    f = 3
+    while f * f <= m:
+        if m % f == 0:
+            out.append(f)
+            while m % f == 0:
+                m //= f
+        f += 2
+    if m > 1:
+        out.append(m)
+    return tuple(out)
+
+
 def odd_primes(n):
-    return [q for q in range(3, abs(n) + 1, 2) if abs(n) % q == 0 and all(q % r for r in range(3, q, 2))]
+    return list(_odd_primes_cached(abs(n)))
 
 
 def crt(pairs):

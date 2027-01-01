@@ -172,10 +172,10 @@ def emit_norm(plan):
     for i,t in enumerate(plan['gaps'],1):
         lines += [f'by_cases h{i} : y={i}',f'· rw [h{i}] at eq']
         if t is None:
-            lines.append('  nlinarith [sq_nonneg x]')
+            lines.append('  nlinarith only [eq, sq_nonneg x]')
         else:
             lines += [f'  exact Adynatos.Quotient.gap (t:={t}) (n:={b}*{i}^2-{c}) (a:={a})',
-                      '    (by decide) (by decide) (by decide) (by decide) hx (by linarith)']
+                      '    (by decide) (by decide) (by decide) (by decide) hx (by linarith only [eq])']
     lines.append('omega')
     return prop,'\n'.join(lines)
 
@@ -198,8 +198,8 @@ def emit(poly, variables, plan):
              f'have div : {d} ∣ ({n}) := by',
              f'  refine ⟨({mul})*w-({t}),?_⟩',f'  linear_combination ({mul})*hw',
              'obtain ⟨k,hk⟩ := div',
-             'have ab : 1≤a*b := by nlinarith',
-             f'have pos : 0<{d} := by linarith',
+             'have ab : 1≤a*b := by nlinarith only [ha, hb]',
+             f'have pos : 0<{d} := by linarith only [ab, ha, hb]',
              f'by_cases big : {low}≤k']
     call = 'descent k a b big ⟨ha,hb⟩ (by linear_combination hk)'
     if goal=='square':
@@ -209,7 +209,7 @@ def emit(poly, variables, plan):
         lines.append('· exact ('+call+').elim')
     if goal=='equal':
         lines += [f'have bd := mul_nonpos_of_nonneg_of_nonpos pos.le (by omega : k≤0)',
-                  'nlinarith [sq_nonneg (a-b)]']
+                  'nlinarith only [bd, hk, sq_nonneg (a-b), ab]']
     else:
         lines += [f'have lower : {low-1}≤k := by', '  by_contra! h',
                   f'  have := mul_le_mul_of_nonneg_left (show k≤{low-2} by omega) pos.le',

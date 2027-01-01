@@ -339,6 +339,14 @@ def proveFalse (g : MVarId) (depth : Nat) (shared : Bool) : MetaM (Option Fact) 
     if let some ok := (← observing? (grindFact? (mkConst ``False) #[])).join then return some ok
   let tried ← IO.mkRef ({} : Std.HashSet Expr)
   let preferred ← IO.mkRef ({} : Std.HashSet Nat)
+  -- Law 6: incrementally index newly derived facts across rounds instead of rebuilding
+  -- `support`, `wants`, and `targets` over all `known` facts from scratch every level.
+  let mut support : Support := {}
+  let mut wants : Array Expr := #[mkConst ``False]
+  let mut targets : Std.HashMap Nat (Array Nat) := {}
+  for k in ← b.outputs.getMatch (mkConst ``False) do
+    targets := targets.insert k ((targets.getD k #[]).push 0)
+  let mut indexed := 0
   for level in [:depth] do
     queue := { queue with pending := #[], capacity := 64 }
     -- Only revisit old facts when a new equality appears.
@@ -363,16 +371,16 @@ def proveFalse (g : MVarId) (depth : Nat) (shared : Bool) : MetaM (Option Fact) 
       if let some (pf,label) := (← observing? (Residues.refute? f.pf)).join then
         return some ⟨mkConst ``False,pf,f.history.push label⟩
     -- Allow one missing premise for a closed, kernel-reducible side condition.
-    let mut support : Support := {}
-    let mut wants : Array Expr := #[mkConst ``False]
-    for f in known do
+    let wantStart := wants.size
+    for idx in [indexed:known.size] do
+      let f := known[idx]!
       for key in ← b.idx.getMatch f.ty do
         support := support.insert key ((support.getD key #[]).push f)
       if let some want ← matchNot? f.ty then
         wants := wants.push want
       wants := wants.push (mkNot f.ty)
-    let mut targets : Std.HashMap Nat (Array Nat) := {}
-    for j in [:wants.size] do
+    indexed := known.size
+    for j in [wantStart:wants.size] do
       for k in ← b.outputs.getMatch wants[j]! do
         targets := targets.insert k ((targets.getD k #[]).push j)
     -- Join first on a shared conclusion, then on the remaining hypotheses.

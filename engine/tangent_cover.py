@@ -253,7 +253,7 @@ def emit_cut(k,plan,index,inputs):
     C = plan['elim']['scale']
     M = 3*k*C
     a,b = identity(plan['elim'])
-    factor = ('⟨1,by simp [value]⟩' if not quad else
+    factor = ('⟨1,by simp only [value]; ring⟩' if not quad else
               f"⟨({plan['linear'][0]})*u+({plan['linear'][1]})*v,by simp only [value,cube];ring⟩")
     lines += [f'  have div : {val} ∣ 3*({k}:ℤ)*{C} := by',
               f'    apply eliminate (n:={len(q)+1}) f ({factor})',
@@ -264,7 +264,7 @@ def emit_cut(k,plan,index,inputs):
         A = 4*a-1
         lines += [f'  have bound : u^2+v^2≤4*{val} := by',
                   '    simp only [value]',
-                  f'    nlinarith [sq_nonneg ({A}*u+({2*b})*v),sq_nonneg v]',
+                  f'    nlinarith only [sq_nonneg ({A}*u+({2*b})*v),sq_nonneg v]',
                   f'  have pos : 0≤{val} := by nlinarith only [bound,sq_nonneg u,sq_nonneg v]']
         checks.append('0≤d')
         facts.append('pos')

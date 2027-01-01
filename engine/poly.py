@@ -17,12 +17,26 @@ def _mul_mono(a, b):
         return b
     if not b:
         return a
-    out = {}
-    for v, e in a:
-        out[v] = e
-    for v, e in b:
-        out[v] = out.get(v, 0) + e
-    return tuple(sorted(out.items()))
+    out = []
+    i, j, na, nb = 0, 0, len(a), len(b)
+    while i < na and j < nb:
+        va, ea = a[i]
+        vb, eb = b[j]
+        if va < vb:
+            out.append((va, ea))
+            i += 1
+        elif vb < va:
+            out.append((vb, eb))
+            j += 1
+        else:
+            out.append((va, ea + eb))
+            i += 1
+            j += 1
+    if i < na:
+        out.extend(a[i:])
+    elif j < nb:
+        out.extend(b[j:])
+    return tuple(out)
 
 
 def mono_degree(m):

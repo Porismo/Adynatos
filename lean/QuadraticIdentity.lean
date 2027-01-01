@@ -399,6 +399,92 @@ theorem evalNat2_mod {m : ℕ} (pos : 0 < m) (x y : ℤ) (f : Form ℤ) :
   rw [evalNat2_eq]
   simpa using evalNat_mod pos [x, y] f
 
+def powModNat (m a : ℕ) : ℕ → ℕ
+  | 0 => 1 % m
+  | n + 1 => (a * powModNat m a n) % m
+
+/-- Modular pure-`ℕ` evaluation keeping every intermediate `< m²` (unboxed 63-bit fixnum
+    for `m ≤ 5000`, avoiding multi-limb GMP allocation on `4999^8 ≈ 3.9e29`). -/
+def evalNatMod (m : ℕ) (xs : List ℕ) : NatForm → ℕ
+  | .var0 => xs[0]?.getD 0 % m
+  | .var1 => xs[1]?.getD 0 % m
+  | .varGe2 i => xs[i + 2]?.getD 0 % m
+  | .lit c => c % m
+  | .add a b => (evalNatMod m xs a + evalNatMod m xs b) % m
+  | .mul a b => (evalNatMod m xs a * evalNatMod m xs b) % m
+  | .pow a n => powModNat m (evalNatMod m xs a) n
+
+def evalNat1Mod (m x : ℕ) : NatForm → ℕ
+  | .var0 => x % m
+  | .var1 => 0
+  | .varGe2 _ => 0
+  | .lit c => c % m
+  | .add a b => (evalNat1Mod m x a + evalNat1Mod m x b) % m
+  | .mul a b => (evalNat1Mod m x a * evalNat1Mod m x b) % m
+  | .pow a n => powModNat m (evalNat1Mod m x a) n
+
+def evalNat2Mod (m x y : ℕ) : NatForm → ℕ
+  | .var0 => x % m
+  | .var1 => y % m
+  | .varGe2 _ => 0
+  | .lit c => c % m
+  | .add a b => (evalNat2Mod m x y a + evalNat2Mod m x y b) % m
+  | .mul a b => (evalNat2Mod m x y a * evalNat2Mod m x y b) % m
+  | .pow a n => powModNat m (evalNat2Mod m x y a) n
+
+private theorem powModNat_mod (m a : ℕ) : ∀ n : ℕ, powModNat m a n % m = a ^ n % m
+  | 0 => by simp [powModNat]
+  | n + 1 => by
+    simp only [powModNat, Nat.mod_mod, pow_succ']
+    rw [Nat.mul_mod, powModNat_mod m a n, ← Nat.mul_mod]
+
+theorem evalNatMod_eq (m : ℕ) (xs : List ℕ) : ∀ nf : NatForm, evalNatMod m xs nf % m = evalNat xs nf % m
+  | .var0 | .var1 | .varGe2 _ | .lit _ => by simp [evalNatMod, evalNat]
+  | .add a b => by
+    simp only [evalNatMod, evalNat, Nat.mod_mod]
+    rw [Nat.add_mod, evalNatMod_eq m xs a, evalNatMod_eq m xs b, ← Nat.add_mod]
+  | .mul a b => by
+    simp only [evalNatMod, evalNat, Nat.mod_mod]
+    rw [Nat.mul_mod, evalNatMod_eq m xs a, evalNatMod_eq m xs b, ← Nat.mul_mod]
+  | .pow a n => by
+    simp only [evalNatMod, evalNat]
+    rw [powModNat_mod, Nat.pow_mod, evalNatMod_eq m xs a, ← Nat.pow_mod]
+
+theorem evalNat1Mod_eq (m x : ℕ) : ∀ nf : NatForm, evalNat1Mod m x nf = evalNatMod m [x] nf
+  | .var0 | .var1 | .varGe2 _ | .lit _ => by simp [evalNat1Mod, evalNatMod]
+  | .add a b => by simp only [evalNat1Mod, evalNatMod, evalNat1Mod_eq m x a, evalNat1Mod_eq m x b]
+  | .mul a b => by simp only [evalNat1Mod, evalNatMod, evalNat1Mod_eq m x a, evalNat1Mod_eq m x b]
+  | .pow a _ => by simp only [evalNat1Mod, evalNatMod, evalNat1Mod_eq m x a]
+
+theorem evalNat2Mod_eq (m x y : ℕ) : ∀ nf : NatForm, evalNat2Mod m x y nf = evalNatMod m [x, y] nf
+  | .var0 | .var1 | .varGe2 _ | .lit _ => by simp [evalNat2Mod, evalNatMod]
+  | .add a b => by simp only [evalNat2Mod, evalNatMod, evalNat2Mod_eq m x y a, evalNat2Mod_eq m x y b]
+  | .mul a b => by simp only [evalNat2Mod, evalNatMod, evalNat2Mod_eq m x y a, evalNat2Mod_eq m x y b]
+  | .pow a _ => by simp only [evalNat2Mod, evalNatMod, evalNat2Mod_eq m x y a]
+
+theorem evalNatMod_lt {m : ℕ} (pos : 0 < m) (xs : List ℕ) : ∀ nf : NatForm, evalNatMod m xs nf < m
+  | .var0 | .var1 | .varGe2 _ | .lit _ => Nat.mod_lt _ pos
+  | .add _ _ | .mul _ _ => Nat.mod_lt _ pos
+  | .pow _ n => by cases n <;> exact Nat.mod_lt _ pos
+
+theorem evalNatMod_mod {m : ℕ} (pos : 0 < m) (zs : List ℤ) (f : Form ℤ) :
+    ((evalNatMod m (zs.map fun z => (z % (m : ℤ)).toNat) (compileNat m f) : ℕ) : ℤ) =
+      eval f zs % (m : ℤ) := by
+  have hlt := evalNatMod_lt pos (zs.map fun z => (z % (m : ℤ)).toNat) (compileNat m f)
+  rw [← Nat.mod_eq_of_lt hlt, evalNatMod_eq]
+  exact evalNat_mod pos zs f
+
+theorem evalNat1Mod_mod {m : ℕ} (pos : 0 < m) (x : ℤ) (f : Form ℤ) :
+    ((evalNat1Mod m (x % (m : ℤ)).toNat (compileNat m f) : ℕ) : ℤ) = eval f [x] % (m : ℤ) := by
+  rw [evalNat1Mod_eq]
+  simpa using evalNatMod_mod pos [x] f
+
+theorem evalNat2Mod_mod {m : ℕ} (pos : 0 < m) (x y : ℤ) (f : Form ℤ) :
+    ((evalNat2Mod m (x % (m : ℤ)).toNat (y % (m : ℤ)).toNat (compileNat m f) : ℕ) : ℤ) =
+      eval f [x, y] % (m : ℤ) := by
+  rw [evalNat2Mod_eq]
+  simpa using evalNatMod_mod pos [x, y] f
+
 /-- Zero-allocation structural countdown over `0, 1, ..., k - 1` in pure `ℕ`. -/
 def allNat (P : ℕ → Bool) : ℕ → Bool
   | 0 => true
@@ -443,9 +529,9 @@ theorem mem_of_memNat_natRes {m v : ℕ} {rs : List ℤ} (h : memNat v (natRes m
   exact hr
 
 /-- At every residue point that solves f modulo m, d lies in rs. Pre-compiles `f, d, rs`
-    once to pure `ℕ` and runs zero-allocation `allNat` loops. -/
+    once to pure `ℕ` and runs zero-allocation `allNat` loops with modular intermediate reduction. -/
 def scanAux (m : ℕ) (cf cd : NatForm) (rsn : List ℕ) : ℕ → List ℕ → Bool
-  | 0, xs => evalNat xs cf % m != 0 || memNat (evalNat xs cd % m) rsn
+  | 0, xs => evalNatMod m xs cf != 0 || memNat (evalNatMod m xs cd) rsn
   | n + 1, xs => allNat (fun r => scanAux m cf cd rsn n (xs ++ [r])) m
 
 def scan (m : ℕ) (f d : Form ℤ) (rs : List ℤ) : ℕ → List ℤ → Bool
@@ -454,7 +540,7 @@ def scan (m : ℕ) (f d : Form ℤ) (rs : List ℤ) : ℕ → List ℤ → Bool
     let cd := compileNat m d
     let rsn := natRes m rs
     allNat (fun x => allNat (fun y =>
-      evalNat2 x y cf % m != 0 || memNat (evalNat2 x y cd % m) rsn) m) m
+      evalNat2Mod m x y cf != 0 || memNat (evalNat2Mod m x y cd) rsn) m) m
   | n, xs =>
     let cf := compileNat m f
     let cd := compileNat m d
@@ -469,10 +555,10 @@ theorem restrict (m : ℕ) (f d : Form ℤ) (rs xs : List ℤ) (pos : 0 < m)
   | nil =>
     simp only [List.length_nil, scan, scanAux, List.map_nil, Bool.or_eq_true, bne_iff_ne, ne_eq] at cert
     rcases cert with ok | ok
-    · have := evalNat_mod pos [] f
+    · have := evalNatMod_mod pos [] f
       rw [hz] at this
       exact absurd (by exact_mod_cast this) ok
-    · rw [← evalNat_mod pos [] d]
+    · rw [← evalNatMod_mod pos [] d]
       exact mem_of_memNat_natRes ok
   | cons x0 t1 =>
     cases t1 with
@@ -481,10 +567,10 @@ theorem restrict (m : ℕ) (f d : Form ℤ) (rs xs : List ℤ) (pos : 0 < m)
       have c0 := allNat_mod pos cert x0
       simp only [List.nil_append, Bool.or_eq_true, bne_iff_ne, ne_eq] at c0
       rcases c0 with ok | ok
-      · have := evalNat_mod pos [x0] f
+      · have := evalNatMod_mod pos [x0] f
         rw [hz] at this
         exact absurd (by exact_mod_cast this) ok
-      · rw [← evalNat_mod pos [x0] d]
+      · rw [← evalNatMod_mod pos [x0] d]
         exact mem_of_memNat_natRes ok
     | cons x1 t2 =>
       cases t2 with
@@ -493,10 +579,10 @@ theorem restrict (m : ℕ) (f d : Form ℤ) (rs xs : List ℤ) (pos : 0 < m)
         have c0 := allNat_mod pos (allNat_mod pos cert x0) x1
         simp only [Bool.or_eq_true, bne_iff_ne, ne_eq] at c0
         rcases c0 with ok | ok
-        · have := evalNat2_mod pos x0 x1 f
+        · have := evalNat2Mod_mod pos x0 x1 f
           rw [hz] at this
           exact absurd (by exact_mod_cast this) ok
-        · rw [← evalNat2_mod pos x0 x1 d]
+        · rw [← evalNat2Mod_mod pos x0 x1 d]
           exact mem_of_memNat_natRes ok
       | cons x2 t3 =>
         let xs' := x0 :: x1 :: x2 :: t3
@@ -514,15 +600,15 @@ theorem restrict (m : ℕ) (f d : Form ℤ) (rs xs : List ℤ) (pos : 0 < m)
         have ok := specialize xs' [] cert'
         simp only [List.nil_append, scanAux, Bool.or_eq_true, bne_iff_ne, ne_eq] at ok
         rcases ok with ok | ok
-        · have := evalNat_mod pos xs' f
+        · have := evalNatMod_mod pos xs' f
           rw [hz] at this
           exact absurd (by exact_mod_cast this) ok
-        · rw [← evalNat_mod pos xs' d]
+        · rw [← evalNatMod_mod pos xs' d]
           exact mem_of_memNat_natRes ok
 
 /-- At every residue point that solves f modulo m, d lies in rs or e lies in ts. -/
 def scanOrAux (m : ℕ) (cf cd ce : NatForm) (rsn tsn : List ℕ) : ℕ → List ℕ → Bool
-  | 0, xs => evalNat xs cf % m != 0 || memNat (evalNat xs cd % m) rsn || memNat (evalNat xs ce % m) tsn
+  | 0, xs => evalNatMod m xs cf != 0 || memNat (evalNatMod m xs cd) rsn || memNat (evalNatMod m xs ce) tsn
   | n + 1, xs => allNat (fun r => scanOrAux m cf cd ce rsn tsn n (xs ++ [r])) m
 
 def scanOr (m : ℕ) (f d e : Form ℤ) (rs ts : List ℤ) : ℕ → List ℤ → Bool
@@ -533,8 +619,8 @@ def scanOr (m : ℕ) (f d e : Form ℤ) (rs ts : List ℤ) : ℕ → List ℤ �
     let rsn := natRes m rs
     let tsn := natRes m ts
     allNat (fun x => allNat (fun y =>
-      evalNat2 x y cf % m != 0 || memNat (evalNat2 x y cd % m) rsn ||
-        memNat (evalNat2 x y ce % m) tsn) m) m
+      evalNat2Mod m x y cf != 0 || memNat (evalNat2Mod m x y cd) rsn ||
+        memNat (evalNat2Mod m x y ce) tsn) m) m
   | n, xs =>
     let cf := compileNat m f
     let cd := compileNat m d
@@ -553,9 +639,9 @@ theorem restrict_or (m : ℕ) (f d e : Form ℤ) (rs ts xs : List ℤ) (pos : 0 
   | nil =>
     simp only [List.length_nil, scanOr, scanOrAux, List.map_nil, Bool.or_eq_true, bne_iff_ne, ne_eq] at cert
     rcases cert with (ok | ok) | ok
-    · have := evalNat_mod pos [] f; rw [hz] at this; exact absurd (by exact_mod_cast this) ok
-    · exact Or.inl (by rw [← evalNat_mod pos [] d]; exact mem_of_memNat_natRes ok)
-    · exact Or.inr (by rw [← evalNat_mod pos [] e]; exact mem_of_memNat_natRes ok)
+    · have := evalNatMod_mod pos [] f; rw [hz] at this; exact absurd (by exact_mod_cast this) ok
+    · exact Or.inl (by rw [← evalNatMod_mod pos [] d]; exact mem_of_memNat_natRes ok)
+    · exact Or.inr (by rw [← evalNatMod_mod pos [] e]; exact mem_of_memNat_natRes ok)
   | cons x0 t1 =>
     cases t1 with
     | nil =>
@@ -563,9 +649,9 @@ theorem restrict_or (m : ℕ) (f d e : Form ℤ) (rs ts xs : List ℤ) (pos : 0 
       have c0 := allNat_mod pos cert x0
       simp only [List.nil_append, Bool.or_eq_true, bne_iff_ne, ne_eq] at c0
       rcases c0 with (ok | ok) | ok
-      · have := evalNat_mod pos [x0] f; rw [hz] at this; exact absurd (by exact_mod_cast this) ok
-      · exact Or.inl (by rw [← evalNat_mod pos [x0] d]; exact mem_of_memNat_natRes ok)
-      · exact Or.inr (by rw [← evalNat_mod pos [x0] e]; exact mem_of_memNat_natRes ok)
+      · have := evalNatMod_mod pos [x0] f; rw [hz] at this; exact absurd (by exact_mod_cast this) ok
+      · exact Or.inl (by rw [← evalNatMod_mod pos [x0] d]; exact mem_of_memNat_natRes ok)
+      · exact Or.inr (by rw [← evalNatMod_mod pos [x0] e]; exact mem_of_memNat_natRes ok)
     | cons x1 t2 =>
       cases t2 with
       | nil =>
@@ -573,9 +659,9 @@ theorem restrict_or (m : ℕ) (f d e : Form ℤ) (rs ts xs : List ℤ) (pos : 0 
         have c0 := allNat_mod pos (allNat_mod pos cert x0) x1
         simp only [Bool.or_eq_true, bne_iff_ne, ne_eq] at c0
         rcases c0 with (ok | ok) | ok
-        · have := evalNat2_mod pos x0 x1 f; rw [hz] at this; exact absurd (by exact_mod_cast this) ok
-        · exact Or.inl (by rw [← evalNat2_mod pos x0 x1 d]; exact mem_of_memNat_natRes ok)
-        · exact Or.inr (by rw [← evalNat2_mod pos x0 x1 e]; exact mem_of_memNat_natRes ok)
+        · have := evalNat2Mod_mod pos x0 x1 f; rw [hz] at this; exact absurd (by exact_mod_cast this) ok
+        · exact Or.inl (by rw [← evalNat2Mod_mod pos x0 x1 d]; exact mem_of_memNat_natRes ok)
+        · exact Or.inr (by rw [← evalNat2Mod_mod pos x0 x1 e]; exact mem_of_memNat_natRes ok)
       | cons x2 t3 =>
         let xs' := x0 :: x1 :: x2 :: t3
         have cert' : scanOrAux m (compileNat m f) (compileNat m d) (compileNat m e)
@@ -594,15 +680,15 @@ theorem restrict_or (m : ℕ) (f d e : Form ℤ) (rs ts xs : List ℤ) (pos : 0 
         have ok := specialize xs' [] cert'
         simp only [List.nil_append, scanOrAux, Bool.or_eq_true, bne_iff_ne, ne_eq] at ok
         rcases ok with (ok | ok) | ok
-        · have := evalNat_mod pos xs' f; rw [hz] at this; exact absurd (by exact_mod_cast this) ok
-        · exact Or.inl (by rw [← evalNat_mod pos xs' d]; exact mem_of_memNat_natRes ok)
-        · exact Or.inr (by rw [← evalNat_mod pos xs' e]; exact mem_of_memNat_natRes ok)
+        · have := evalNatMod_mod pos xs' f; rw [hz] at this; exact absurd (by exact_mod_cast this) ok
+        · exact Or.inl (by rw [← evalNatMod_mod pos xs' d]; exact mem_of_memNat_natRes ok)
+        · exact Or.inr (by rw [← evalNatMod_mod pos xs' e]; exact mem_of_memNat_natRes ok)
 
-/-- Modulo m, f vanishes at no point over x0 (pure `ℕ` inner loop). -/
+/-- Modulo m, f vanishes at no point over x0 (pure `ℕ` inner loop with modular reduction). -/
 def fibre (m : ℕ) (f : Form ℤ) (x0 : ℤ) : Bool :=
   let cf := compileNat m f
   let rx := (x0 % (m : ℤ)).toNat
-  allNat (fun r => evalNat2 rx r cf % m != 0) m
+  allNat (fun r => evalNat2Mod m rx r cf != 0) m
 
 /-- No integer point of f lies over x0. -/
 theorem off_fibre (m : ℕ) (f : Form ℤ) (x0 x y : ℤ) (pos : 0 < m) (cert : fibre m f x0 = true)
@@ -610,7 +696,7 @@ theorem off_fibre (m : ℕ) (f : Form ℤ) (x0 x y : ℤ) (pos : 0 < m) (cert : 
   rw [hx] at h
   have c := allNat_mod pos cert y
   simp only [bne_iff_ne, ne_eq] at c
-  have he := evalNat2_mod pos x0 y f
+  have he := evalNat2Mod_mod pos x0 y f
   rw [h, Int.zero_emod] at he
   exact c (by exact_mod_cast he)
 
@@ -619,10 +705,10 @@ def clear (m : ℕ) (fs : List (Form ℤ)) (xs : List ℤ) : Bool :=
   fs.any fun f => eval f xs % (m : ℤ) != 0
 
 def clearNat1 (m : ℕ) (cfs : List NatForm) (x : ℕ) : Bool :=
-  cfs.any fun cf => evalNat1 x cf % m != 0
+  cfs.any fun cf => evalNat1Mod m x cf != 0
 
 def clearNat2 (m : ℕ) (cgs : List NatForm) (x y : ℕ) : Bool :=
-  cgs.any fun cg => evalNat2 x y cg % m != 0
+  cgs.any fun cg => evalNat2Mod m x y cg != 0
 
 /-- First sweep the residues of the first variable against the forms in it alone,
     then the second variable against the rest. Pre-compiles all forms once to pure `ℕ`. -/
@@ -654,7 +740,7 @@ theorem exclude (m : ℕ) (f : Form ℤ) (fs gs : List (Form ℤ)) (x y : ℤ) (
     have hd := allDvd_mem hf g hg'
     rw [eval_take 1 [x, y] g (below' g hg')] at hd
     simp only [List.take_succ_cons, List.take_zero] at hd
-    have he := evalNat1_mod pos x g
+    have he := evalNat1Mod_mod pos x g
     rw [Int.emod_eq_zero_of_dvd hd] at he
     simp only [bne_iff_ne, ne_eq] at hz
     exact hz (by exact_mod_cast he)
@@ -665,7 +751,7 @@ theorem exclude (m : ℕ) (f : Form ℤ) (fs gs : List (Form ℤ)) (x y : ℤ) (
       rcases List.mem_cons.mp hg' with rfl | hg'
       · rw [eq]; exact dvd_zero _
       · exact allDvd_mem hg g hg'
-    have he := evalNat2_mod pos x y g
+    have he := evalNat2Mod_mod pos x y g
     rw [Int.emod_eq_zero_of_dvd hd] at he
     simp only [bne_iff_ne, ne_eq] at hz
     exact hz (by exact_mod_cast he)

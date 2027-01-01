@@ -4,6 +4,7 @@ Provides an exact Python mirror of `lean/Lrat.lean` (`verify_lrat`), backward co
 pruning (`prune_lrat_steps`, `extract_unsat_core`), optional `cadical --lrat` auto-hook,
 and `solve_cnf_lrat`.
 """
+import heapq
 from pathlib import Path
 import shutil
 import subprocess
@@ -357,6 +358,9 @@ def solve_cnf_lrat(num_vars, clauses, *, max_conflicts=MAX_CDCL_CONFLICTS, use_c
     trail_lim = [] # indices into trail where each decision level starts
     activity = {v: 0.0 for v in range(1, num_vars + 1)}
     var_inc = 1.0
+    vsids_heap = [(-0.0, v) for v in range(1, num_vars + 1)]
+    heapq.heapify(vsids_heap)
+    saved_phase = {}
     watches = {}
 
     def lit_val(l):
@@ -367,7 +371,9 @@ def solve_cnf_lrat(num_vars, clauses, *, max_conflicts=MAX_CDCL_CONFLICTS, use_c
 
     def assign(l, rcid):
         v = abs(l)
-        val[v] = l > 0
+        b = l > 0
+        val[v] = b
+        saved_phase[v] = b
         level[v] = len(trail_lim)
         reason[v] = rcid
         trail_pos[v] = len(trail)
@@ -383,6 +389,7 @@ def solve_cnf_lrat(num_vars, clauses, *, max_conflicts=MAX_CDCL_CONFLICTS, use_c
                 del level[v]
                 del reason[v]
                 del trail_pos[v]
+                heapq.heappush(vsids_heap, (-activity[v], v))
 
     def attach(cid, c):
         if len(c) >= 2:
@@ -490,6 +497,7 @@ def solve_cnf_lrat(num_vars, clauses, *, max_conflicts=MAX_CDCL_CONFLICTS, use_c
                 if v not in seen:
                     seen.add(v)
                     activity[v] = activity.get(v, 0.0) + var_inc
+                    heapq.heappush(vsids_heap, (-activity[v], v))
                     lv = level[v]
                     if lv == cur_lvl:
                         counter += 1
@@ -514,6 +522,11 @@ def solve_cnf_lrat(num_vars, clauses, *, max_conflicts=MAX_CDCL_CONFLICTS, use_c
             for v in activity:
                 activity[v] *= 1e-50
             var_inc *= 1e-50
+            vsids_heap.clear()
+            for v in range(1, num_vars + 1):
+                if v not in val:
+                    vsids_heap.append((-activity[v], v))
+            heapq.heapify(vsids_heap)
         if len(learned) == 1:
             bt_lvl = 0
         else:
@@ -579,13 +592,22 @@ def solve_cnf_lrat(num_vars, clauses, *, max_conflicts=MAX_CDCL_CONFLICTS, use_c
                     learned_ids = [lid for lid in learned_ids if lid in db]
         else:
             best_v = None
-            best_act = -1.0
-            for v in range(1, num_vars + 1):
-                if v not in val and activity[v] > best_act:
-                    best_act = activity[v]
-                    best_v = v
+            while vsids_heap:
+                neg_act, cand_v = heapq.heappop(vsids_heap)
+                if cand_v in val:
+                    continue
+                if -neg_act != activity[cand_v]:
+                    continue
+                best_v = cand_v
+                break
+            if best_v is None:
+                for v in range(1, num_vars + 1):
+                    if v not in val:
+                        best_v = v
+                        break
             if best_v is None:
                 return 'SAT', {v: val[v] for v in range(1, num_vars + 1)}
             trail_lim.append(len(trail))
             prop_head = len(trail)
-            assign(-best_v, None)
+            dec_lit = best_v if saved_phase.get(best_v, False) else -best_v
+            assign(dec_lit, None)

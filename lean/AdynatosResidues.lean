@@ -89,20 +89,44 @@ theorem reject (m : ℕ) (a b : Form ℤ) (pos : 0 < m)
   rw [h] at notmem
   exact notmem (sound m pos b)
 
+/-- Zero-allocation structural countdown over `0, 1, ..., k - 1` in pure `ℕ`. -/
+def allNat (P : ℕ → Bool) : ℕ → Bool
+  | 0 => true
+  | k + 1 => P k && allNat P k
+
+theorem allNat_spec {P : ℕ → Bool} : ∀ {k : ℕ}, allNat P k = true → ∀ r : ℕ, r < k → P r = true
+  | 0, _, _, hr => absurd hr (Nat.not_lt_zero _)
+  | k + 1, h, r, hr => by
+    simp only [allNat, Bool.and_eq_true] at h
+    rcases Nat.lt_succ_iff_lt_or_eq.mp hr with hlt | rfl
+    · exact allNat_spec h.2 r hlt
+    · exact h.1
+
+theorem allNat_mod {m : ℕ} (pos : 0 < m) {P : ℕ → Bool} (h : allNat P m = true) (x : ℤ) :
+    P (x % (m : ℤ)).toNat = true := by
+  have hm : (0 : ℤ) < m := by omega
+  have hlt : (x % (m : ℤ)).toNat < m := by
+    have := Int.emod_lt_of_pos x hm
+    omega
+  exact allNat_spec h _ hlt
+
+/-- Zero-allocation countdown over residues `0..m-1` without constructing `List.range m`. -/
 def allApart {α} (m : ℕ) (a b : Form α) : Nat → List ℤ → Bool
   | 0, rs => apart (values m a rs) (values m b rs)
-  | n+1, rs => (residues m).all fun r => allApart m a b n (rs ++ [r])
+  | n + 1, rs => allNat (fun r => allApart m a b n (rs ++ [(r : ℤ)])) m
 
 theorem rejectShared (m : ℕ) (a b : Form ℤ) (xs : List ℤ) (pos : 0 < m)
     (cert : allApart m a b xs.length [] = true) (h : eval a xs = eval b xs) : False := by
   have specialize (ys rs : List ℤ) (ok : allApart m a b ys.length rs = true) :
-      allApart m a b 0 (rs ++ ys.map (· % (m:ℤ))) = true := by
+      allApart m a b 0 (rs ++ ys.map (· % (m : ℤ))) = true := by
     induction ys generalizing rs with
     | nil => simpa using ok
     | cons y ys ih =>
       rw [List.length_cons, allApart] at ok
-      simpa only [List.map_cons, List.append_assoc, List.singleton_append]
-        using ih _ (List.all_eq_true.mp ok _ (memResidues m pos y))
+      have hy := allNat_mod pos ok y
+      have hm : (0 : ℤ) < m := by omega
+      rw [Int.toNat_of_nonneg (Int.emod_nonneg y hm.ne')] at hy
+      simpa only [List.map_cons, List.append_assoc, List.singleton_append] using ih _ hy
   have ok := specialize xs [] cert
   rw [List.nil_append, allApart] at ok
   have notmem := of_decide_eq_true (List.all_eq_true.mp ok _ (sound m pos a xs))

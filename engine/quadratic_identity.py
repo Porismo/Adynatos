@@ -36,12 +36,14 @@ from curve_forms import (
     b_x,
     bezout,
     cofactor_T0,
+    compile_mod,
     crt,
     cubic_curve,
     curve,
     deriv,
     discriminant,
     divmod_,
+    eval_compiled,
     ext_gcd,
     factor,
     from_y,
@@ -96,6 +98,19 @@ class Given(dict):
     classes = None
 
 
+def _prime_power_base(m):
+    """If `m = l^e` with `e >= 2` for a prime `l`, return `l`, else None."""
+    if m < 4:
+        return None
+    for l in (2, 3, 5, 7, 11, 13):
+        if m % l == 0:
+            t = m
+            while t % l == 0:
+                t //= l
+            return l if t == 1 else None
+    return None
+
+
 def solutions(F, m):
     if isinstance(F, Given):
         return F.classes(m)
@@ -104,26 +119,49 @@ def solutions(F, m):
     if cached is not None:
         _SOLUTIONS.move_to_end(key)
         return cached
-    rows = [(x, y) for x in range(m) for y in range(m) if value(F, x, y, m) == 0]
+    terms = compile_mod(F, m)
+    l = _prime_power_base(m)
+    if l is not None:
+        prev_m = m // l
+        prev_rows = solutions(F, prev_m)
+        rows = sorted(
+            (x0 + a * prev_m, y0 + b * prev_m)
+            for x0, y0 in prev_rows
+            for a in range(l)
+            for b in range(l)
+            if eval_compiled(terms, x0 + a * prev_m, y0 + b * prev_m, m) == 0
+        )
+    else:
+        rows = [(x, y) for x in range(m) for y in range(m) if eval_compiled(terms, x, y, m) == 0]
     _SOLUTIONS[key] = rows
     if len(_SOLUTIONS) > SOLUTIONS_CACHE:
         _SOLUTIONS.popitem(last=False)
     return rows
 
 
-def levels(F, H, l, c, bound):
+def levels(F, H, l, c, bound, level_cache=None):
     """Every level l^e <= bound at which the classes fix v_l(H) and H/l^v modulo l^c."""
+    if level_cache is not None:
+        ckey = (l, c, bound)
+        if ckey in level_cache:
+            return level_cache[ckey]
     out = []
     e = c
+    lc = l ** c
     while l ** e <= bound:
         m = l ** e
-        rs = sorted({value(H, x, y, m) for x, y in solutions(F, m)})
+        h_mod = compile_mod(H, m)
+        rs = sorted({eval_compiled(h_mod, x, y, m) for x, y in solutions(F, m)})
         if not rs:
+            if level_cache is not None:
+                level_cache[(l, c, bound)] = None
             return None
         if all(r and valuation(r, l) + c <= e for r in rs):
-            groups = sorted({(valuation(r, l), (r // l ** valuation(r, l)) % l ** c) for r in rs})
+            groups = sorted({(valuation(r, l), (r // l ** valuation(r, l)) % lc) for r in rs})
             out.append(dict(l=l, c=c, m=m, rs=rs, groups=[list(g) for g in groups]))
         e += 1
+    if level_cache is not None:
+        level_cache[(l, c, bound)] = out
     return out
 
 
@@ -152,7 +190,7 @@ def _combo(d, k, split, locs, pick):
     return dict(pick=[list(g) for g in pick], s=s, rs=rs) if good else None
 
 
-def residue_plan(F, H, d, bound2=64, bound_odd=81, deepest=False):
+def residue_plan(F, H, d, bound2=64, bound_odd=81, deepest=False, level_cache=None):
     """Classes of H at the primes of 2d that fix J(-d | H with those primes removed) = -1.
 
     When -d = 1 mod 8 the prime 2 splits, J(-d | n) depends on n mod |d| alone for every
@@ -160,7 +198,7 @@ def residue_plan(F, H, d, bound2=64, bound_odd=81, deepest=False):
     primes, cs, k, split = _primes(d)
     options = []
     for l, c in zip(primes, cs):
-        found = levels(F, H, l, c, bound2 if l == 2 else bound_odd)
+        found = levels(F, H, l, c, bound2 if l == 2 else bound_odd, level_cache)
         if not found:
             return None
         options.append(found[-1:] if deepest else found)
@@ -187,20 +225,28 @@ def top_level(l, bound2=64, bound_odd=81):
     return m
 
 
-def point_groups(F, H, l, c, m):
+def point_groups(F, H, l, c, m, pts_cache=None):
     """H modulo m at each solution of F modulo m, with its group where m fixes it."""
+    if pts_cache is not None:
+        ckey = (l, c, m)
+        if ckey in pts_cache:
+            return pts_cache[ckey]
     e = 0
     while l ** e < m:
         e += 1
+    lc = l ** c
+    h_mod = compile_mod(H, m)
     out = []
     for x, y in solutions(F, m):
-        r = value(H, x, y, m)
+        r = eval_compiled(h_mod, x, y, m)
         v = valuation(r, l) if r else e
-        out.append((r, (v, (r // l ** v) % l ** c) if v + c <= e else None))
+        out.append((r, (v, (r // l ** v) % lc) if v + c <= e else None))
+    if pts_cache is not None:
+        pts_cache[(l, c, m)] = out
     return out
 
 
-def partial_plans(F, H, d, bound2=64, bound_odd=81):
+def partial_plans(F, H, d, bound2=64, bound_odd=81, level_cache=None, pts_cache=None):
     """Plans that fix the symbol -1 on part of the solutions modulo one prime power.
 
     At each prime l of 2d in turn the other primes must fix their groups at every
@@ -208,14 +254,15 @@ def partial_plans(F, H, d, bound2=64, bound_odd=81):
     gives the symbol -1, and the plan covers the solutions modulo the largest power of l
     within the bound whose group is kept."""
     primes, cs, k, split = _primes(d)
-    options = [levels(F, H, l, c, bound2 if l == 2 else bound_odd) or [] for l, c in zip(primes, cs)]
+    options = [levels(F, H, l, c, bound2 if l == 2 else bound_odd, level_cache) or []
+               for l, c in zip(primes, cs)]
     deep = [found[-1] if found else None for found in options]
     out = []
     for i, (l, c) in enumerate(zip(primes, cs)):
         if any(loc is None for j, loc in enumerate(deep) if j != i):
             continue
         m = top_level(l, bound2, bound_odd)
-        pts = point_groups(F, H, l, c, m)
+        pts = point_groups(F, H, l, c, m, pts_cache)
         good = []
         for g in sorted({g for _, g in pts if g}):
             locs = [dict(l=l, c=c, groups=[list(g)]) if j == i else loc for j, loc in enumerate(deep)]
@@ -405,11 +452,14 @@ def certificate(F, abc, cand, ds, partials=None):
     Given a list, partials gains each checked identity whose residue classes settle only
     part of the solutions, once for each d."""
     H = as_H(cand)
-    full = {d for d in ds if residue_plan(F, H, d, deepest=True)}
+    # Law 6: share per-H residue levels and point groups across all surviving d in ds.
+    level_cache = {}
+    pts_cache = {}
+    full = {d for d in ds if residue_plan(F, H, d, deepest=True, level_cache=level_cache)}
     part = {}
     if partials is not None:
         for d in ds:
-            if d not in full and (found := partial_plans(F, H, d)):
+            if d not in full and (found := partial_plans(F, H, d, level_cache=level_cache, pts_cache=pts_cache)):
                 part[d] = found
     if not full and not part:
         return None
@@ -421,7 +471,7 @@ def certificate(F, abc, cand, ds, partials=None):
         if base is None:
             continue
         if d in full:
-            plan = residue_plan(F, H, d)
+            plan = residue_plan(F, H, d, level_cache=level_cache)
             if plan is not None:
                 return dict(base, residues=plan)
         else:
@@ -456,33 +506,64 @@ _POWERS = [[x ** k for k in range(13)] for x in range(SCREEN[-1] + 1)]
 
 
 def allowed(r, tab):
-    """The d for which no prime with a simple root of r is inert."""
+    """The d for which no prime with a simple root of r is inert.
+
+    Keeps C-level `sum(map(mul_, r, _POWERS[x]))` with cross-prime cached `vals`,
+    skips primes whose inert mask cannot prune any surviving d, and checks bounded
+    16-element product chunks instead of accumulating a 34k-bit global product.
+    """
     n = len(r) - 1
     if n < 2 or n % 2:
         return 0
     if n >= len(_POWERS[0]):
-        # The norms on a quartic have degree at most 12. A longer one needs more powers.
         for x, row in enumerate(_POWERS):
             row.extend(x ** k for k in range(len(row), n + 1))
     g = 0
     for c in r:
         g = gcd(g, c)
-    mask, vals, run, dr = tab.all, [], 1, None
+    mask, vals, chunks, dr = tab.all, [], [], None
+    chunk_prod = 1
+    chunk_start = 0
     for p in tab.primes:
-        if len(vals) < p:
-            new = [sum(map(mul_, r, _POWERS[x])) for x in range(len(vals), p)]
-            vals += new
-            for v in new:
-                run *= v
-        if g % p == 0 or run % p:
+        inert_p = tab.inert[p]
+        if not (mask & inert_p) or g % p == 0:
             continue
-        dr = dr or deriv(r)
-        for x0 in [x for x in range(p) if vals[x] % p == 0]:
-            if sum(map(mul_, dr, _POWERS[x0])) % p:
-                mask &= ~tab.inert[p]
-                if not mask:
-                    return 0
+        if len(vals) < p:
+            old_len = len(vals)
+            new = [sum(map(mul_, r, _POWERS[x])) for x in range(old_len, p)]
+            vals += new
+            for idx, v in enumerate(new, start=old_len):
+                chunk_prod *= v
+                if idx - chunk_start == 15:
+                    chunks.append((chunk_start, idx + 1, chunk_prod))
+                    chunk_prod = 1
+                    chunk_start = idx + 1
+        # Check complete chunks covering [0, p) and any trailing tail.
+        found_simple = False
+        for lo, hi, cp in chunks:
+            if lo >= p:
                 break
+            if cp % p == 0:
+                end = hi if hi < p else p
+                for x0 in range(lo, end):
+                    if vals[x0] % p == 0:
+                        dr = dr or deriv(r)
+                        if sum(map(mul_, dr, _POWERS[x0])) % p:
+                            found_simple = True
+                            break
+                if found_simple:
+                    break
+        if not found_simple and chunk_start < p and chunk_prod % p == 0:
+            for x0 in range(chunk_start, p):
+                if vals[x0] % p == 0:
+                    dr = dr or deriv(r)
+                    if sum(map(mul_, dr, _POWERS[x0])) % p:
+                        found_simple = True
+                        break
+        if found_simple:
+            mask &= ~inert_p
+            if not mask:
+                return 0
     return mask
 
 
@@ -652,6 +733,27 @@ def _pair(F, a, b, tried):
                 second=branch(b, sides[1], keeps[1]))
 
 
+def _has_small_bivar_point(P, radius=12):
+    """Fast `< 0.5 ms` integer-point screen on an original unscaled bivariate polynomial `P`."""
+    if not P:
+        return True
+    cs = as_y(P)
+    # Only screen if constant in y is small enough; evaluate via Horner in y for small (x, y).
+    for x in range(-radius, radius + 1):
+        ys = [peval(c, x) for c in cs]
+        c0 = ys[0] if ys else 0
+        if c0 == 0:
+            return True
+        for y in range(-radius, radius + 1):
+            if y and c0 % y == 0:
+                v = 0
+                for coeff in reversed(ys):
+                    v = v * y + coeff
+                if v == 0:
+                    return True
+    return False
+
+
 def pulled(poly, image, substitution, multiplier, budget=None):
     """The plan for `poly` from an identity on its image under y -> s*y, or None.
 
@@ -676,12 +778,21 @@ def pulled(poly, image, substitution, multiplier, budget=None):
         P[key] = P.get(key, 0) + c
     if any(len(t) != t.count(xv) + t.count(yv) for t in poly):
         return None
+    # Law 4: screen the ORIGINAL unscaled `poly` (sound: any integer zero of P proves
+    # `poly = 0` is satisfiable, avoiding 441,992-candidate searches on solvable controls).
+    if _has_small_bivar_point(P):
+        return None
     kept = {}
+    P_terms_cache = {}
 
     def classes(m):
         if m not in kept:
+            p_mod = P_terms_cache.get(m)
+            if p_mod is None:
+                p_mod = compile_mod(P, m)
+                P_terms_cache[m] = p_mod
             kept[m] = sorted({(x, s * y % m) for x in range(m) for y in range(m)
-                              if value(P, x, y, m) == 0})
+                              if eval_compiled(p_mod, x, y, m) == 0})
         return kept[m]
 
     given = Given(F)

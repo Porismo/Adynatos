@@ -629,7 +629,7 @@ def emit(_poly, variables, plan):
         '  intro q hq hq_ne',
         f'  have hAq : ({A} : ℕ).factorization q = 0 := {_dvd_prod_zero_term(A, all_ps, k_AB)}',
         f'  have hBq : ({B} : ℕ).factorization q = 0 := {_dvd_prod_zero_term(B, all_ps, k_AB)}',
-        '  have hq2 : q ≠ 2 := hq_ne 2 (by simp)',
+        '  have hq2 : q ≠ 2 := hq_ne 2 (by simp only [List.mem_cons, true_or])',
         '  have hv := Adynatos.Descent2.odd_prime_val (p := q) (r := 0) hA_pos hB_pos '
         'hd1 hd2 hd3 hu hv hw hz\' hprod hf1 hf2 hf3 (hodd_cop q hq hq2) hq (by decide) '
         f'(by rw [show ({A} : ℤ).natAbs = {A} from rfl, show ({B} : ℤ).natAbs = {B} from rfl, hAq, hBq])',
