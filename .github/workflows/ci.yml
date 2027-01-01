@@ -17,6 +17,18 @@ env:
   PYTHON_VERSION: '3.15'
 
 jobs:
+  canon:
+    name: Performance Canon & soundness gate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - name: Run deterministic Perf-Canon & soundness checks (< 5 s)
+        run: python3 -BS -m unittest -v tests.test_performance_doctrine
+
   replay:
     name: Replay committed proofs
     runs-on: ubuntu-24.04

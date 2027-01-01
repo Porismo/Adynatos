@@ -171,7 +171,7 @@ def projection_proof(f,m):
     return steps+['obtain ⟨x,y,z,hs,hr⟩ := h',
                   f'have bad := {NS}.project (m:={m}) (by decide) stable [] {render(tree)}',
                   '  (by decide +kernel) t x y z hs (by rw [show f.scale*x*y*z=f.rhs t from hr])',
-                  'simp at bad']
+                  'exact List.not_mem_nil bad']
 
 
 def emit(poly,variables,cert):

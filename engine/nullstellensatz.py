@@ -50,30 +50,64 @@ def _lt(p, var_rank):
 
 
 def _mono_div(a, b):
-    """If monomial `b` divides `a`, return `a / b`, else None."""
-    da = dict(a)
-    for v, e in b:
-        if da.get(v, 0) < e:
+    """If monomial `b` divides `a`, return `a / b`, else None (two-pointer merge)."""
+    if not b:
+        return a
+    if not a:
+        return None
+    out = []
+    i, j, na, nb = 0, 0, len(a), len(b)
+    while j < nb:
+        vb, eb = b[j]
+        while i < na and a[i][0] < vb:
+            out.append(a[i])
+            i += 1
+        if i >= na or a[i][0] != vb or a[i][1] < eb:
             return None
-        rem = da[v] - e
+        rem = a[i][1] - eb
         if rem:
-            da[v] = rem
-        else:
-            del da[v]
-    return tuple(sorted(da.items()))
+            out.append((vb, rem))
+        i += 1
+        j += 1
+    if i < na:
+        out.extend(a[i:])
+    return tuple(out)
 
 
 def _mono_lcm(a, b):
-    out = dict(a)
-    for v, e in b:
-        if e > out.get(v, 0):
-            out[v] = e
-    return tuple(sorted(out.items()))
+    if not a:
+        return b
+    if not b:
+        return a
+    out = []
+    i, j, na, nb = 0, 0, len(a), len(b)
+    while i < na and j < nb:
+        va, ea = a[i]
+        vb, eb = b[j]
+        if va < vb:
+            out.append((va, ea)); i += 1
+        elif vb < va:
+            out.append((vb, eb)); j += 1
+        else:
+            out.append((va, ea if ea >= eb else eb)); i += 1; j += 1
+    if i < na:
+        out.extend(a[i:])
+    elif j < nb:
+        out.extend(b[j:])
+    return tuple(out)
 
 
 def _mono_coprime(a, b):
-    sa = {v for v, _ in a}
-    return all(v not in sa for v, _ in b)
+    i, j, na, nb = 0, 0, len(a), len(b)
+    while i < na and j < nb:
+        va, vb = a[i][0], b[j][0]
+        if va == vb:
+            return False
+        if va < vb:
+            i += 1
+        else:
+            j += 1
+    return True
 
 
 def _reduce_with_cofactors(f, cof, basis, var_rank):
@@ -166,14 +200,22 @@ def prove_nullstellensatz(eqs, *, max_deg=MAX_GB_DEG, max_basis=MAX_GB_BASIS,
             mod_g = gcd(*nonconst)
             if mod_g > 1 and c0 % mod_g != 0:
                 cofs_z = [{mo: int(c * den) for mo, c in q.items()} for q in gcof]
-                acc = {}
-                for q, e in zip(cofs_z, eqs):
-                    if q:
-                        acc = poly.add(acc, poly.mul(q, e))
-                R = {mo: c // mod_g for mo, c in gz.items() if mo}
-                if acc == poly.add(poly.scale(R, mod_g), poly.const(c0)):
-                    return dict(kind='nullstellensatz_mod', eq_indices=list(range(m)),
-                                cofactors=cofs_z, mod=mod_g, R=R, rem=c0)
+                # Law 8: primitive GCD content division across cofactors, R, and rem.
+                g_all = gcd(mod_g, abs(c0), *(abs(c) for q in cofs_z for c in q.values()))
+                if g_all > 1:
+                    cofs_z = [{mo: c // g_all for mo, c in q.items()} for q in cofs_z]
+                    gz = {mo: c // g_all for mo, c in gz.items()}
+                    c0 //= g_all
+                    mod_g //= g_all
+                if mod_g > 1 and c0 % mod_g != 0:
+                    acc = {}
+                    for q, e in zip(cofs_z, eqs):
+                        if q:
+                            acc = poly.add(acc, poly.mul(q, e))
+                    R = {mo: c // mod_g for mo, c in gz.items() if mo}
+                    if acc == poly.add(poly.scale(R, mod_g), poly.const(c0)):
+                        return dict(kind='nullstellensatz_mod', eq_indices=list(range(m)),
+                                    cofactors=cofs_z, mod=mod_g, R=R, rem=c0)
         return None
 
     basis = []

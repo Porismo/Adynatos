@@ -460,19 +460,19 @@ def prove_ilp(vars_list, eqs, ineqs, *, max_bb_nodes=MAX_BB_NODES, max_bb_depth=
     eq_polys = [e for _, e in lin_eqs]
     ineq_polys = [g for _, g in lin_ineqs]
 
-    # Quick check for constant contradiction.
+    # Quick check for constant contradiction (run through `_finalize_ilp` to drop decoy hyps).
     for idx, e in zip(eq_indices, eq_polys):
         if poly.degree(e) == 0 and e:
             c = e[()]
-            return dict(kind='ilp', eq_indices=eq_indices, ineq_indices=ineq_indices,
-                        tree=dict(kind='const_eq', eq_pos=eq_indices.index(idx), c=c))
+            return _finalize_ilp(eq_indices, ineq_indices,
+                                 dict(kind='const_eq', eq_pos=eq_indices.index(idx), c=c))
     for idx, g in zip(ineq_indices, ineq_polys):
         if poly.degree(g) == 0 and g.get((), 0) < 0:
             im = [0] * len(ineq_polys)
             im[ineq_indices.index(idx)] = 1
-            return dict(kind='ilp', eq_indices=eq_indices, ineq_indices=ineq_indices,
-                        tree=dict(kind='farkas', eq_mults=[0] * len(eq_polys),
-                                  ineq_mults=im, neg_const=-g[()]))
+            return _finalize_ilp(eq_indices, ineq_indices,
+                                 dict(kind='farkas', eq_mults=[0] * len(eq_polys),
+                                      ineq_mults=im, neg_const=-g[()]))
 
     used_vars = sorted({v for p in eq_polys + ineq_polys for v in poly.variables(p)})
     budget = [max_bb_nodes]

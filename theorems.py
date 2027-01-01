@@ -20,125 +20,51 @@ import pure_order
 import compose
 import registry
 from recheck import recheck, source_order
-from leanpipe import checked_cmd, tool, tool_env, write_json, publish, replay, require
+from leanpipe import (
+    CACHE_VERSION,
+    cache_dir,
+    cache_disabled,
+    checked_cmd,
+    local_deps as _local_deps,
+    mathlib_fingerprints,
+    module_cache_key as _module_cache_key,
+    prepare_cached_module,
+    publish,
+    replay,
+    require,
+    tool,
+    tool_env,
+    write_json,
+)
 
 MODULES = ['AdynatosCatalogue','AdynatosResidues','AdynatosForward','AdynatosRules','Probe']
 RESIDUE_MODULES = {'AdynatosResidues','Dilation','Exhaustive','QuadraticDivisor','NormFactor','QuadraticIdentity','LinkedIdentity'}
 OPTIONS = 'set_option maxHeartbeats 0\nset_option maxRecDepth 8192\n'
-CACHE_VERSION = 'v1'
 
 
-def _mathlib_fingerprints(env):
-    """Identify the compiled Mathlib modules that MODULES import directly."""
-    paths = [Path(p) for p in env.get('LEAN_PATH', '').split(os.pathsep) if p and p != '.']
-    imports = sorted({
-        mod
-        for name in ('AdynatosCatalogue', 'AdynatosResidues')
-        for mod in re.findall(r'^import\s+(Mathlib\.\S+)', (ROOT/'lean'/(name+'.lean')).read_text(), re.M)
-    })
-    stamps = []
-    for mod in imports:
-        rel = Path(*mod.split('.')).with_suffix('.olean')
-        found = next((base/rel for base in paths if (base/rel).is_file()), None)
-        if found is None:
-            return None
-        st = found.stat()
-        with found.open('rb') as f:
-            head = f.read(65536)
-            if st.st_size > 65536:
-                f.seek(max(0, st.st_size - 65536))
-                tail = f.read(65536)
-            else:
-                tail = b''
-        digest = hashlib.sha256(head + tail).hexdigest()
-        stamps.append((mod, str(found.resolve()), st.st_size, st.st_mtime_ns, digest))
-    return stamps
+def _mathlib_fingerprints(env, mods=('AdynatosCatalogue', 'AdynatosResidues')):
+    """Identify the compiled Mathlib modules imported by `mods`."""
+    return mathlib_fingerprints(env, mods)
 
 
 def _cache_dir():
-    raw = os.environ.get('ADYNATOS_CACHE_DIR')
-    if raw:
-        return Path(raw)
-    xdg = os.environ.get('XDG_CACHE_HOME')
-    base = Path(xdg) if xdg else Path.home()/'.cache'
-    return base/'adynatos'/'oleans'
-
-
-def _module_cache_key(mods, env, lean):
-    """Content-addressed cache key for an ordered tuple of static `lean/*.lean` modules."""
-    stamps = _mathlib_fingerprints(env)
-    if stamps is None:
-        return None
-    version = checked_cmd([lean, '--version'], ROOT, env, stdout=subprocess.PIPE).strip()
-    h = hashlib.sha256()
-    h.update(f'{CACHE_VERSION}\0{version}\0-j2\0-s131072\0'.encode())
-    for mod in mods:
-        src = (ROOT/'lean'/(mod+'.lean')).read_bytes()
-        h.update(mod.encode() + b'\0' + hashlib.sha256(src).digest())
-    h.update(json.dumps(stamps, separators=(',', ':')).encode())
-    return h.hexdigest()[:32]
+    return cache_dir()
 
 
 def _cache_key(env, lean):
     return _module_cache_key(MODULES, env, lean)
 
 
-def _local_deps(mod, seen=None):
-    """Topological order of static `lean/*.lean` dependencies of `mod`, ending with `mod`."""
-    if seen is None:
-        seen = set()
-    out = []
-    path = ROOT/'lean'/(mod+'.lean')
-    if mod in seen or not path.is_file():
-        return out
-    seen.add(mod)
-    for line in path.read_text().splitlines():
-        m = re.match(r'^\s*import\s+([A-Za-z][A-Za-z0-9_]*)\s*$', line)
-        if m and (ROOT/'lean'/(m[1]+'.lean')).is_file():
-            out.extend(_local_deps(m[1], seen))
-    out.append(mod)
-    return out
-
-
-def prepare_step_module(mod, src, env, lean, compile_one):
+def prepare_step_module(mod, src, env, lean, compile_one, *, source_path=None, sources=None):
     """Copy `lean/<mod>.lean` into `src` and compile or reuse its verified `.olean` cache entry."""
-    if (src/(mod+'.olean')).is_file():
-        return ''
-    shutil.copyfile(ROOT/'lean'/(mod+'.lean'), src/(mod+'.lean'))
-    disabled = os.environ.get('ADYNATOS_NO_CACHE', '').lower() in {'1', 'true', 'yes'}
-    entry = None
-    if not disabled:
-        deps = tuple(_local_deps(mod))
-        key = _module_cache_key(deps, env, lean)
-        if key:
-            entry = _cache_dir()/f'mod-{mod}-{key}'
-            cached = entry/(mod+'.olean')
-            if cached.is_file():
-                try:
-                    shutil.copyfile(cached, src/(mod+'.olean'))
-                    return ''
-                except OSError:
-                    pass
-    log = compile_one(mod)
-    if entry is not None and not (entry/(mod+'.olean')).is_file():
-        tmp = None
-        try:
-            entry.parent.mkdir(parents=True, exist_ok=True)
-            tmp = entry.parent/f'.tmp-{entry.name}-{os.getpid()}-{uuid.uuid4().hex[:8]}'
-            tmp.mkdir()
-            shutil.copyfile(src/(mod+'.olean'), tmp/(mod+'.olean'))
-            tmp.rename(entry)
-        except OSError:
-            if tmp is not None:
-                shutil.rmtree(tmp, ignore_errors=True)
-    return log
+    return prepare_cached_module(mod, src, env, lean, compile_one, source_path=source_path, sources=sources)
 
 
 def prepare_modules(src, env, lean, compile_one):
     """Copy MODULES into src and compile them, reusing a verified local .olean cache."""
     for mod in MODULES:
         shutil.copyfile(ROOT/'lean'/(mod+'.lean'), src/(mod+'.lean'))
-    disabled = os.environ.get('ADYNATOS_NO_CACHE', '').lower() in {'1', 'true', 'yes'}
+    disabled = cache_disabled()
     entry = None
     if not disabled:
         key = _cache_key(env, lean)
@@ -310,9 +236,16 @@ def propose(cases, src, compile_one, imports, env=None, lean=None, compile_leaf=
     definitions = {}
     traces = {}
     for rec in records:
+        # Law 4 cheap-before-expensive: when every binder and hypothesis was faithfully
+        # parsed (`all_read`) and no `divides` exist, an exact small integer witness proves
+        # the claim false — preserve direct registry seeds/traces, then skip expensive
+        # reduction chains (`compose.*`), `registry.last`, and `#probe`.
+        has_witness = skipped is not None and _record_has_small_witness(rec)
+        if has_witness:
+            skipped.add(rec['id'])
         method, seed = registry.first(rec, traces, norm_laws.LAWS)
         steps = [(seed, method.module)] if seed else []
-        if seed is None:
+        if seed is None and not has_witness:
             # No method has a seed for the equation as written: look for a reduction to one
             # that a typed method takes.
             seed = compose.discover(rec['polynomials'], registry.TYPED)
@@ -348,8 +281,6 @@ def propose(cases, src, compile_one, imports, env=None, lean=None, compile_leaf=
             step['name'] = definitions[prop][0]
         if seed:
             seeds[rec['id']] = seed
-        elif skipped is not None and _record_has_small_witness(rec):
-            skipped.add(rec['id'])
     for name in ('reductions', 'dilation', 'exhaustive'):
         if name in traces:
             write_json(src/(name+'.json'), traces[name])
@@ -363,10 +294,13 @@ def propose(cases, src, compile_one, imports, env=None, lean=None, compile_leaf=
                 compile_one(mod)
         if 'paired_forms' in methods:
             fields = {s['plan']['module'] for s in used if s.get('method')=='paired_forms'}
-            for mod,path in norm_laws.libraries(fields).items():
+            field_libs = norm_laws.libraries(fields)
+            for mod,path in field_libs.items():
                 dest = src/(mod+'.lean')
                 if dest.exists():
                     require(dest.read_bytes()==path.read_bytes(),'conflicting field module '+mod)
+                elif env is not None and lean is not None:
+                    prepare_step_module(mod, src, env, lean, compile_one, source_path=path, sources=field_libs)
                 else:
                     shutil.copyfile(path,dest)
                     compile_one(mod)

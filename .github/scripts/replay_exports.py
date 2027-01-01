@@ -40,7 +40,9 @@ def files(folder):
         digest, name = line.split('  ', 1)
         if Path(name).name != name or name in names:
             raise RuntimeError('invalid manifest')
-        if hashlib.sha256((folder/name).read_bytes()).hexdigest() != digest:
+        with (folder/name).open('rb') as f:
+            actual = hashlib.file_digest(f, 'sha256').hexdigest()
+        if actual != digest:
             raise RuntimeError('changed file ' + name)
         names.add(name)
     return names

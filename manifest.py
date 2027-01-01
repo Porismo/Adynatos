@@ -1,6 +1,7 @@
 """Compile, search and independently replay versioned mathematical declarations."""
 import argparse
 from contextlib import redirect_stdout
+import gzip
 import hashlib
 import io
 import json
@@ -59,29 +60,40 @@ def check_types(data, targets, roots):
                     tmp, env, stdout=subprocess.PIPE)
         prefix = subprocess.check_output([tool('leanexport', env), 'Targets', '--', *targets],
                                          cwd=tmp, env=env)
-    check(data.startswith(prefix), 'export does not start with the recompiled declarations')
     # leanexport interns expression nodes. A root must point to precisely the value
     # of its target definition, including all implicit arguments and type classes.
     ids, expected, actual = {}, {}, {}
-    for line in io.BytesIO(data):
-        if b'"in":' in line and b'"str":' in line:
-            row = json.loads(line)
-            if row['str']['pre'] == 0:
-                ids[row['in']] = row['str']['str']
-        elif b'"def":' in line or b'"thm":' in line:
-            row = json.loads(line)
-            if 'def' in row:
-                d = row['def']
-                name = ids.get(d['name'])
-                if name in targets:
-                    check(name not in expected, 'duplicate target')
-                    expected[name] = d['value']
-            elif 'thm' in row:
-                t = row['thm']
-                name = ids.get(t['name'])
-                if name in roots:
-                    check(name not in actual, 'duplicate theorem')
-                    actual[name] = t['type']
+    def _scan(stream):
+        head = stream.read(len(prefix))
+        check(head == prefix, 'export does not start with the recompiled declarations')
+        first_chunk = head if (not head or head.endswith(b'\n')) else head + stream.readline()
+        def _iter_lines():
+            yield from io.BytesIO(first_chunk)
+            yield from stream
+        for line in _iter_lines():
+            if b'"in":' in line and b'"str":' in line:
+                row = json.loads(line)
+                if row['str']['pre'] == 0:
+                    ids[row['in']] = row['str']['str']
+            elif b'"def":' in line or b'"thm":' in line:
+                row = json.loads(line)
+                if 'def' in row:
+                    d = row['def']
+                    name = ids.get(d['name'])
+                    if name in targets:
+                        check(name not in expected, 'duplicate target')
+                        expected[name] = d['value']
+                elif 'thm' in row:
+                    t = row['thm']
+                    name = ids.get(t['name'])
+                    if name in roots:
+                        check(name not in actual, 'duplicate theorem')
+                        actual[name] = t['type']
+    if isinstance(data, (bytes, bytearray)):
+        _scan(io.BytesIO(data))
+    else:
+        with gzip.open(data, 'rb') as stream:
+            _scan(stream)
     check(len(expected) == len(targets), 'missing target declaration')
     check(actual == {root: expected[target] for root, target in roots.items()},
           'proof is for a different proposition')

@@ -4,7 +4,6 @@ import Mathlib.Data.Nat.Factorization.Basic
 import Mathlib.Data.Int.GCD
 import Mathlib.Data.ZMod.Basic
 import Mathlib.Tactic.FieldSimp
-import Mathlib.Tactic.IntervalCases
 import Mathlib.Tactic.Linarith
 import Mathlib.Tactic.LinearCombination
 import Mathlib.Tactic.NormNum
@@ -1350,9 +1349,23 @@ theorem even_of_four_dvd_mul_pow4 {d v : ℤ} (hd : ¬ (4 : ℤ) ∣ d) (h : (4 
     rw [Int.mul_emod, h4, mul_one, Int.emod_emod] at hdm
     exact hd (Int.dvd_of_emod_eq_zero hdm)
 
-/-- Fourth-power-free check for positive concrete `B` via `decide +kernel`, avoiding `interval_cases`. -/
+/-- Zero-allocation pure-`ℕ` countdown checking no `2 ≤ p < k` satisfies `p^4 ∣ B`. -/
+def allNoPow4 (B : ℕ) : ℕ → Bool
+  | 0 => true
+  | k + 1 => (k < 2 || B % k ^ 4 != 0) && allNoPow4 B k
+
+private theorem allNoPow4_spec {B : ℕ} :
+    ∀ {lim : ℕ}, allNoPow4 B lim = true → ∀ p : ℕ, p < lim → p < 2 ∨ B % p ^ 4 ≠ 0
+  | 0, _, _, hp => absurd hp (Nat.not_lt_zero _)
+  | k + 1, h, p, hp => by
+    simp only [allNoPow4, Bool.and_eq_true] at h
+    rcases Nat.lt_succ_iff_lt_or_eq.mp hp with hlt | rfl
+    · exact allNoPow4_spec h.2 p hlt
+    · simpa only [Bool.or_eq_true, decide_eq_true_eq, bne_iff_ne, ne_eq] using h.1
+
+/-- Fourth-power-free check for positive concrete `B` via zero-alloc `decide +kernel`. -/
 theorem not_pow4_dvd_of_check {B lim : ℕ} (hB : 0 < B) (hlim : B < lim ^ 4)
-    (hchk : (List.range lim).all (fun p => p < 2 || B % p ^ 4 != 0) = true) :
+    (hchk : allNoPow4 B lim = true) :
     ∀ p : ℕ, p.Prime → ¬ (p : ℤ) ^ 4 ∣ (B : ℤ) := by
   intro p hp h4
   have h4n : p ^ 4 ∣ B := by exact_mod_cast h4
@@ -1361,9 +1374,7 @@ theorem not_pow4_dvd_of_check {B lim : ℕ} (hB : 0 < B) (hlim : B < lim ^ 4)
     by_contra hge
     have : lim ^ 4 ≤ p ^ 4 := Nat.pow_le_pow_left (by omega) 4
     omega
-  have hall := List.all_eq_true.mp hchk p (List.mem_range.mpr hlt)
-  simp only [Bool.or_eq_true, decide_eq_true_eq, bne_iff_ne, ne_eq] at hall
-  rcases hall with hlt2 | hne
+  rcases allNoPow4_spec hchk p hlt with hlt2 | hne
   · exact absurd hp.two_le (by omega)
   · exact hne (Nat.mod_eq_zero_of_dvd h4n)
 

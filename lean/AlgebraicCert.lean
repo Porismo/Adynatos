@@ -50,13 +50,33 @@ theorem split_le_ge (u k : ℤ) : 0 ≤ k - u ∨ 0 ≤ u - (k + 1) := by
 theorem split_sign (u : ℤ) : u = 0 ∨ 0 ≤ u - 1 ∨ 0 ≤ -u - 1 := by
   omega
 
-/-- Kernel-checked divisor enumeration for `t * s = C` (`C ≠ 0`), replacing
-    `interval_cases` with a single reflected `decide +kernel` sweep over `[-|C|, |C|]`. -/
+/-- Zero-allocation pure-`ℕ` countdown checking every positive divisor `1 ≤ d ≤ k` of `C`
+    has both `+d` and `-d` listed in `ds`. -/
+def allDivs (C : ℕ) (ds : List ℤ) : ℕ → Bool
+  | 0 => true
+  | k + 1 =>
+    let d := k + 1
+    (if C % d == 0 then ds.contains (d : ℤ) && ds.contains (-(d : ℤ)) else true) &&
+      allDivs C ds k
+
+private theorem allDivs_spec {C : ℕ} {ds : List ℤ} :
+    ∀ {k : ℕ}, allDivs C ds k = true → ∀ d : ℕ, 0 < d → d ≤ k → C % d = 0 →
+      (d : ℤ) ∈ ds ∧ (-(d : ℤ)) ∈ ds
+  | 0, _, _, hpos, hle, _ => absurd (Nat.lt_of_lt_of_le hpos hle) (Nat.not_lt_zero _)
+  | k + 1, h, d, hpos, hle, hdvd => by
+    simp only [allDivs, Bool.and_eq_true] at h
+    rcases Nat.lt_or_eq_of_le hle with hlt | rfl
+    · exact allDivs_spec h.2 d hpos (Nat.lt_succ_iff.mp hlt) hdvd
+    · have h1 := h.1
+      rw [beq_iff_eq.mpr hdvd] at h1
+      simp only [↓reduceIte, Bool.and_eq_true] at h1
+      exact ⟨List.contains_iff_mem.mp h1.1, List.contains_iff_mem.mp h1.2⟩
+
+/-- Kernel-checked divisor enumeration for `t * s = C` (`C ≠ 0`), using a zero-allocation
+    pure-`ℕ` `decide +kernel` sweep over `1..|C|` (half the range, zero `List.range` / `Int.emod`). -/
 theorem divisors_of_mul_eq {t s C : ℤ} {ds : List ℤ}
     (hC : C ≠ 0) (hmul : t * s = C)
-    (hchk : (List.range (2 * C.natAbs + 1)).all (fun i =>
-      let d : ℤ := (i : ℤ) - (C.natAbs : ℤ)
-      if d == 0 then true else if C % d == 0 then ds.contains d else true) = true) :
+    (hchk : allDivs C.natAbs ds C.natAbs = true) :
     t ∈ ds := by
   have ht0 : t ≠ 0 := by
     intro h; rw [h, zero_mul] at hmul; exact hC hmul.symm
@@ -65,21 +85,11 @@ theorem divisors_of_mul_eq {t s C : ℤ} {ds : List ℤ}
     have h := congrArg Int.natAbs hmul
     simpa [Int.natAbs_mul] using h.symm
   have hle : t.natAbs ≤ C.natAbs := Nat.le_of_dvd (Int.natAbs_pos.mpr hC) hdvd_nat
-  have hbd : -(C.natAbs : ℤ) ≤ t ∧ t ≤ (C.natAbs : ℤ) := by
-    have h1 : (t.natAbs : ℤ) ≤ (C.natAbs : ℤ) := Int.ofNat_le.mpr hle
-    rcases Int.natAbs_eq t with h | h <;> omega
-  let idx : ℕ := (t + (C.natAbs : ℤ)).toNat
-  have hidx_lt : idx < 2 * C.natAbs + 1 := by omega
-  have hidx_mem : idx ∈ List.range (2 * C.natAbs + 1) := List.mem_range.mpr hidx_lt
-  have hidx_val : (idx : ℤ) - (C.natAbs : ℤ) = t := by omega
-  have hinst := List.all_eq_true.mp hchk idx hidx_mem
-  dsimp only at hinst
-  rw [hidx_val] at hinst
-  have ht_beq : (t == 0) = false := beq_false_of_ne ht0
-  have hrem : C % t = 0 := Int.emod_eq_zero_of_dvd ⟨s, by rw [← hmul]⟩
-  have hrem_beq : (C % t == 0) = true := beq_iff_eq.mpr hrem
-  rw [ht_beq, hrem_beq] at hinst
-  simp only [Bool.false_eq_true, ↓reduceIte] at hinst
-  exact List.contains_iff_mem.mp hinst
+  have hpos : 0 < t.natAbs := Int.natAbs_pos.mpr ht0
+  have hrem : C.natAbs % t.natAbs = 0 := Nat.mod_eq_zero_of_dvd hdvd_nat
+  have ⟨hpos_mem, hneg_mem⟩ := allDivs_spec hchk t.natAbs hpos hle hrem
+  rcases Int.natAbs_eq t with h | h
+  · rw [h]; exact hpos_mem
+  · rw [h]; exact hneg_mem
 
 end Adynatos.AlgebraicCert

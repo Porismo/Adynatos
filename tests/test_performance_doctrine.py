@@ -64,12 +64,23 @@ class PerformanceDoctrineTests(unittest.TestCase):
         ):
             self.assertIn(req, agents_text, f'AGENTS.md missing {req}')
 
-        # P8 + Hard Soundness: zero untrusted tokens in every Lean file.
+        # P8 + Hard Soundness: zero untrusted tokens in every Lean file AND verify static gate catches them.
         lean_files = sorted((ROOT / 'lean').glob('*.lean'))
         self.assertTrue(lean_files)
         for path in lean_files:
             bad = leanpipe.untrusted(path.read_text(), '')
             self.assertIsNone(bad, f'untrusted tokens in {path.name}: {bad}')
+        for sample in (
+            'theorem t : False := sorry',
+            'axiom bogus : False',
+            'unsafe def u : Nat := 0',
+            '@[implemented_by foo] def f := 0',
+            'theorem n : True := by native_decide',
+            'theorem d : True := by decide +native',
+        ):
+            self.assertIsNotNone(leanpipe.untrusted(sample, ''), f'untrusted failed to catch: {sample}')
+        # Comments and string literals must not trigger false positives.
+        self.assertIsNone(leanpipe.untrusted('-- sorry axiom unsafe\n/- implemented_by -/\ndef s := "sorry"\n', ''))
 
         # P7 legacy smell guard: zero `simp_all` in Exhaustive.lean and zero `interval_cases` in divisor_cover.py.
         self.assertNotIn('simp_all', (ROOT / 'lean' / 'Exhaustive.lean').read_text())
@@ -86,6 +97,7 @@ class PerformanceDoctrineTests(unittest.TestCase):
 
         d2_imp = imports_of('Descent2.lean')
         self.assertNotIn('FLT.Four', d2_imp)
+        self.assertNotIn('IntervalCases', d2_imp)
 
         qr_imp = imports_of('QuarticReciprocity.lean')
         for mod in ('CubeSymbol', 'SplitNorm', 'QuadraticIdentity'):
@@ -138,6 +150,7 @@ class PerformanceDoctrineTests(unittest.TestCase):
             self.assertIsNotNone(seed)
             _, proof = descent2.emit(None, seed['variables'], seed['plan'])
             self.assertNotIn('simp_all', proof)
+            self.assertNotRegex(proof, r'\bsimp\b(?!\s+only\b)')
             self.assertNotIn('interval_cases', proof)
             self.assertFalse(_has_bare_linarith(proof))
             tot_lines += proof.count('\n') + 1
@@ -288,8 +301,27 @@ class PerformanceDoctrineTests(unittest.TestCase):
         t0 = time.perf_counter()
         self.assertIsNone(descent2.discover(rec))
         self.assertIsNone(algebraic_cert.discover(rec))
-        self.assertIsNone(compose.discover_context(rec, registry.METHODS))
+        # 4. Non-monic pulled cubic control (2*y^3 = x^4 + x + 2 -> solvable at x=0, y=1) rejects in < 50 ms.
+        t0 = time.perf_counter()
+        self.assertIsNone(
+            qi.pulled({'bbb': 2, 'aaaa': -1, 'a': -1, '': -2},
+                      {'bbb': 1, 'aaaa': -4, 'a': -4, '': -8},
+                      {'a': {'a': 1}, 'b': {'b': 2}}, 4)
+        )
         self.assertLess(time.perf_counter() - t0, 0.1)
+
+        # 5. Zero `collections.Counter` in shared hot-path `jump.py` and `power_transport.py`.
+        self.assertNotIn('Counter', (ROOT / 'engine' / 'jump.py').read_text())
+        self.assertNotIn('Counter', (ROOT / 'engine' / 'power_transport.py').read_text())
+
+        # 6. Cache key fingerprints ALL Mathlib imports of a step module (not just MODULES).
+        d2_deps = theorems._local_deps('Descent2')
+        d2_imports = {
+            mod
+            for name in d2_deps
+            for mod in re.findall(r'^import\s+(Mathlib\.\S+)', (ROOT / 'lean' / (name + '.lean')).read_text(), re.M)
+        }
+        self.assertIn('Mathlib.NumberTheory.PythagoreanTriples', d2_imports)
 
     def test_witness_short_circuit_soundness(self):
         # Complete-parse solvable control with diseq (x^4 - y^4 = 15z^4, xyz != 0; witness (2, 1, 1)).

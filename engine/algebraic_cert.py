@@ -49,9 +49,8 @@ def parse_record(record):
     return all_vars, eqs, ineqs
 
 
-def discover(record):
-    """Try Farkas/CG/B&B ILP, SOS/Positivstellensatz, and Buchberger Nullstellensatz on a record."""
-    vars_list, eqs, ineqs = parse_record(record)
+def _discover_block(vars_list, eqs, ineqs):
+    """Run ILP, SOS, and Nullstellensatz on one connected component `(vars_list, eqs, ineqs)`."""
     if not eqs and not ineqs:
         return None
     # P3 Cheap-before-expensive witness screen: if a small integer tuple satisfies
@@ -83,6 +82,34 @@ def discover(record):
                                    for tup in product(range(mod), repeat=len(vs))):
                             plan = None
                             break
+    return plan
+
+
+def discover(record):
+    """Try Farkas/CG/B&B ILP, SOS/Positivstellensatz, and Buchberger Nullstellensatz on a record.
+
+    Law 3: decomposes decoupled `(eqs, ineqs)` via Tarjan connected components (smallest first)
+    so independent blocks never inflate LP/SOS/Gröbner dimension or defeat small-witness screens.
+    """
+    vars_list, eqs, ineqs = parse_record(record)
+    if not eqs and not ineqs:
+        return None
+    comps = poly.connected_components(vars_list, eqs, ineqs)
+    if len(comps) > 1:
+        for cvars, ceq_idx, cineq_idx, _, _ in comps:
+            ceqs = [eqs[i] for i in ceq_idx]
+            cineqs = [ineqs[j] for j in cineq_idx]
+            plan = _discover_block(cvars, ceqs, cineqs)
+            if plan is not None:
+                return dict(
+                    method='algebraic_cert',
+                    poly=None,
+                    variables=[f'x{i}' for i in range(len(cvars))],
+                    args=cvars,
+                    plan=dict(plan, vars_list=cvars, eqs=ceqs, ineqs=cineqs),
+                )
+        return None
+    plan = _discover_block(vars_list, eqs, ineqs)
     if plan is None:
         return None
     return dict(
